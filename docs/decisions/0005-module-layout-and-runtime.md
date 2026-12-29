@@ -1,6 +1,6 @@
 # ADR-0005: Module layout, the device seam, and who runs the work
 
-**Status:** Proposed
+**Status:** Accepted — ratified 2026-12-29 by the project owner.
 **Date:** 2026-12-29
 **Depends on:** [ADR-0001](0001-rust-core-swiftui-shell.md) (Rust core, SwiftUI shell, UniFFI boundary)
 **Evidence:** [boundary spike](../briefs/rust-boundary-spike-results.md); [Rust research §3, §6, §7](../briefs/rust-primary-language-research-results.md); [architecture research §2](../briefs/macos-swiftui-app-architecture-research-results.md). No shipped app was found with this exact shape, so the layout is reasoned from those sources rather than copied from a precedent.
@@ -63,7 +63,7 @@ A new crate or target needs a dependency its neighbors must not have, or a bound
 - **Every call on the seam starts an operation and returns at once.** `start_measure(operation_id)` does not wait. Results, disconnects and device events come back later through an event sink. Every event carries the ID of the connection it belongs to, plus the operation's ID where there is one, so a late disconnect from the previous device cannot halt a session on the new one.
 - `spectro-ffi` declares the matching foreign trait, with synchronous methods only, and adapts it to the Rust one. `NixDevice` implements it in Swift, does its waiting inside Swift, and reports back through the exported sink. Synchronous methods are also what the UniFFI 0.32 line in ADR-0001 supports: in the review's build, bindings for an async foreign trait did not compile under Swift 6 strict concurrency.
 - `NixDevice` translates and does nothing else. It turns SDK calls and events into seam values, and an unrecognized SDK error into the named "unrecognized device error". Retry, reconnect, renewal, calibration and halt rules live in Rust, where the Demo Device exercises them.
-- The license key stays in Swift: the app reads it from the credential store and hands it to `NixDevice`. It never crosses into Rust. Rust sees only the activation outcome.
+- The license key is the user's own and is never built in ([ADR-0002](0002-v1-instrument-scope.md)). It stays in Swift: the app reads it from the credential store and hands it to `NixDevice`. It never crosses into Rust. Rust sees only the activation outcome.
 - The conformance suite (Device R6.21) is written once, against the Rust trait. It runs on the Demo Device, on a hardware-free Swift fake through the real bindings, and on the live instrument. The last two reach it through a test-only build of `spectro-ffi` that exports the suite.
 
 The cost is a hand-written mapping between two forms of the same trait. It is accepted because it keeps UniFFI, which is pre-1.0, out of every crate but one.
@@ -127,7 +127,7 @@ This table names an owner for each group of controls. The engineering plan maps 
 | Shell | macOS, per [ADR-0006](0006-minimum-macos-version.md) | Binding generation, the core's tests, Swift tests with and without the thread sanitizer, the boundary contract test, the Swift import checks, the check for handwritten `@unchecked Sendable` |
 | App | macOS | Full app build including `NixDevice`, the Demo Device UI tests, the Bluetooth usage-description check, the release-library check |
 
-Only the App lane downloads the vendor SDK. It does not publish the built app, because [ADR-0002](0002-v1-instrument-scope.md) bars distributing the SDK until Nix agrees terms. No lane holds a license key or exercises live device code. That still needs a person with the instrument.
+Only the App lane downloads the vendor SDK. The build needs no license key, because the app asks for one only when a real instrument is used. No lane holds a license key or exercises live device code. That still needs a person with the instrument.
 
 ## Consequences
 

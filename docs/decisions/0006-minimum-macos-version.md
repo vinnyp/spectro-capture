@@ -1,6 +1,6 @@
 # ADR-0006: Minimum macOS version — macOS 15, Apple silicon
 
-**Status:** Proposed
+**Status:** Accepted — ratified 2026-12-29 by the project owner.
 **Date:** 2026-12-29
 **Evidence:** [architecture research §3](../briefs/macos-swiftui-app-architecture-research-results.md); [collection-scale research](../briefs/browsing-a-collection-at-scale-research-results-v2.md); [endoflife.date macOS data](https://endoflife.date/macos) and the [GitHub runner image list](https://github.com/actions/runner-images), both read 2026-12-29.
 

@@ -98,6 +98,14 @@ One `## OQ <n>` section per question in [prd-device-management.md](prd-device-ma
 
 **Carried by:** the sandboxing ADR, not yet written ([AGENTS.md §3](../../../AGENTS.md#3-decided--recommended--open) lists it open); [UJ1.1](prd-device-management-journeys.md#uj-11-cannot-complete-a-first-run)'s USB fallback.
 
+## OQ 21 — Shell-side seams & macOS CI lane
+
+**Answer (2026-12-29, owner ratification of [ADR-0005](../../decisions/0005-module-layout-and-runtime.md)):** The `SystemSeams` Swift module owns the macOS services the app uses, and `SystemSeamsTesting` holds the versions a test can control. Controls for the Demo Device, the clock and the store live in Rust. Two macOS CI lanes, Shell and App, run on every PR beside a Linux lane for the core.
+
+**Evidence source:** owner decision, after two rounds of architecture review. **Gated on:** nothing. The engineering plan maps each requirement row to its control.
+
+**Carried by:** [§6](prd-device-management.md#6-mock-device-layer)'s seams note, [R6.8](prd-device-management.md#6-mock-device-layer), [R6.26](prd-device-management.md#6-mock-device-layer), [R6.29](prd-device-management.md#6-mock-device-layer).
+
 ## OQ 23 — macOS SDK USB: remaining half
 
 **Evidence (SDK audit):** USB IS supported on macOS and each discovery entry reports its transport ([SDK audit](../../briefs/nix-universal-sdk-audit-findings.md), per SDK docs).

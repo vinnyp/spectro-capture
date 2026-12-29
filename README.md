@@ -17,7 +17,7 @@ If you search for software that talks to a consumer spectrophotometer, what you'
 
 ## Status
 
-**Pre-code.** There is no application yet — this repository currently holds product vision and research only. Product direction and competitive positioning are settled; architecture decisions (how the app is actually built) are in progress and will land as ADRs in `docs/decisions/` (not yet created). Until an ADR exists for a given question, treat any specific technical approach you read about as a recommendation, not a commitment.
+**Pre-code.** There is no application yet. This repository holds the product vision, the product requirements, research, and the architecture decisions made so far in [`docs/decisions/`](docs/decisions/README.md). The storage design is the main decision still open before code starts.
 
 Read the docs before assuming anything about how this will be built:
 - [`docs/product/vision.md`](docs/product/vision.md) — what this is, who it's for, scope
