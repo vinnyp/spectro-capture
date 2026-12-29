@@ -35,3 +35,7 @@ Not answered. The review's surface and the summary's form are settled together w
 **Round-2 clarification (2026-09-18):** Device F28 skips the halted-session summary on confirmed Quit and leaves the session ended at next launch; F29 sends measurement-time drift to Capture’s per-scan path. OQ 16 still waits for Device re-lock.
 
 **Closed 2026-09-18 ([final review](https://github.com/vinnyp/spectro-capture/pull/19#pullrequestreview-5252472266)):** peer review closed 2026-09-18 (PR #19); re-locked on merge. The pending statements in the earlier dated clarifications above are superseded; OQ 16 is answered on this Device re-lock under D10/F24.
+
+## OQ 9 — Can samples-per-row change mid-session?
+
+**Answer (2026-12-29, owner decision, fence F78):** No. It changes only between sessions, so one session never mixes averages of different sizes. Carried by R1.3.

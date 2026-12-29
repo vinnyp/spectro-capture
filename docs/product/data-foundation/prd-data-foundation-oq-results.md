@@ -33,3 +33,15 @@ One `## OQ <id>` section per answered question in [prd-data-foundation.md](prd-d
 **Clarified 2026-09-17 (F35):** R6.3 already ends undo on quit, crash or file close; the window is the open-file lifetime, not a capture session. E8/E14 and the OQ table now enumerate those endings.
 
 **Evidence:** owner call; the research notes a reversible bulk delete is cheap.
+
+**Superseded for v1 2026-12-29 (F71):** v1 has no undo of a delete, so no window applies.
+
+## OQ 17 — Regeneration while a run is incomplete or another settings change arrives
+
+**Answer in part (2026-12-29, owner decision, fence F72):** Prior values stay on screen and in exports, marked as updating, until the whole run is ready and switches at once. A newer settings change abandons the run and starts over. Carried by R3.3.
+
+**Still open:** the progress record and where regeneration fits in R1.11, both ADR-0003's.
+
+## OQ 20 — Undo of a delete
+
+**Answer (2026-12-29, owner decision, fence F71):** Not in v1. Deletes are final behind the counted confirmation and export first. The visibility, reuse and cost questions reopen only if a later release scopes undo. Carried by R6.3.

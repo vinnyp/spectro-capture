@@ -306,6 +306,14 @@ Owner decisions on this PRD. A fence is settled: reviewers do not re-litigate it
 
 **Closed 2026-09-26 ([the Nix Toolkit import review's round 8](../../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-8--confirmation-2026-09-26)):** For F33, peer review closed 2026-09-26 after eight rounds, every amendment row aligned by all nine lenses; re-locked on merge.
 
+### F34 — A save blocked by another app has its own halt (2026-12-29)
+
+**Authority:** the Data Foundation PRD's [F73](../data-foundation/prd-data-foundation-fences.md) — owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+
+**Decision:** R5.10 tells a file locked by another app apart from an unexpected save failure. E34 keeps the reading and offers "Try saving again".
+
+**Carried by:** R5.10, E34, UJ5-d-locked.
+
 ## Fence → row map
 
 Where a fence is named in the PRD, for provenance only. A row not listed here cites no fence; F7, F8 and F9 bind every row by inheritance rather than by citation.
@@ -322,7 +330,7 @@ Where a fence is named in the PRD, for provenance only. A row not listed here ci
 | F8 | the [Legend](prd-device-management.md#legend)'s Priority paragraph, which every row's Pri cell inherits |
 | F9 | Scope: every row in [§1](prd-device-management.md#1-device-pairing)–[§6](prd-device-management.md#6-mock-device-layer), every [copy state](prd-device-management-copy.md#error--state-copy), every [metric](prd-device-management.md#success-metrics), and this document's [Legend](prd-device-management.md#legend) and [Traceability](prd-device-management.md#traceability) |
 
-F10–F33 use their “Carried by” lists above; F1–F9's historical map remains unchanged.
+F10–F34 use their “Carried by” lists above; F1–F9's historical map remains unchanged.
 
 ## Rejected findings
 

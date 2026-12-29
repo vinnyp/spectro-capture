@@ -207,7 +207,7 @@ left there.
 | The All items view and "Find similar" | R1.9, R1.10, R3.7, R3.8, R8.2; copy E9, E13 | Stop: ADR-0003 |
 | Multi-item selection, bulk set or clear, undo; R6.2 and R4.7 landing together | R6.1, R6.2, R4.7; copy E8 | Stop: ADR-0003 |
 | Bulk delete | R6.1, R6.3; the Data Foundation PRD's R6.2 and E33 | Stop: ADR-0003 |
-| Undo of a delete | R1.7; copy E10 | Stop: ADR-0003 or a later undo-representation ADR; Stop: OQ 10 — the Data Foundation PRD's OQ 20 |
+| Undo of a delete | R1.7; copy E10 | Deferred past v1 (F224) |
 | Imported mark, detail and history | R2.4j; R2.7, R4.2d, R5.2b, R5.2e, R8.9's imported halves; M2's ZX-022, ZX-026; UJ2.1-r–t, seeded directly ([import R6.10](../import/prd-inventory-import.md#6-nix-toolkit-exports)) | Stop: device R1.21's imported kind; Data Foundation R2.3j; adds to the first row's stops |
 | Code change and column rename | R4.4, R4.8; copy E6, E11, E15, E16, E19; the Data Foundation PRD's R1.2 and the import PRD's R2.6 | Stop: ADR-0003 |
 | Reordering from the collection | R2.9; the capture PRD's R6.8–R6.12, E33 and E34 | Stop: ADR-0003; Interim: the capture PRD's OQ 7 — its REORDER_SCOPE interim |
@@ -229,7 +229,7 @@ stated** starts on its interim and is re-checked when its question closes.
 
 **Interim stated:**
 
-- R1.7 — OQ 10 — the Data Foundation PRD's OQ 20 interim, which that PRD's fences set, and F57.
+- R1.7 — deferred past v1 (F224).
 - R8.11 — the capture PRD's OQ 5 — the engineering plan's declared ROW_CONFIRM_BUDGET (F120).
 
 ### Traceability
@@ -271,7 +271,7 @@ Traces UJ 1, UJ 4, UJ 6, UJ 7; serves the vision use case *fix a bad scan withou
 | R1.4 | v1 | P0 | "Delete collection" renders E6's "interrupted" variant and deletes nothing while the collection holds an interrupted session, R8.3 governing it in flight; otherwise it opens the Data Foundation PRD's E14. | aligned | |
 | R1.5 | v1 | P0 | E6's "Go to the session" opens that session where the capture PRD returns to it — the session itself while in flight (its R3.5), its E25 resume offer while interrupted — and "Cancel" closes E6 having changed nothing. | aligned | |
 | R1.6 | v1 | P0 | Every delete this PRD offers opens its confirmation before anything is deleted, and in each such confirmation the Return key fires the confirmation's cancel action. No surface this PRD renders makes a delete its default action. | aligned | |
-| R1.7 | v1 | P1 | After a confirmed delete E10 renders — its body for one item, its "swatches" variant for a selection, its "collection" variant for a collection — and its "Undo" restores what was deleted as the Data Foundation PRD's R6.2b states, until that PRD's DELETE_UNDO_WINDOW ends, R8.3 governing it in flight. OQ 10's interim holds — this row is not built until that question closes — and if it is still open at v1 release this row is deferred and v1 ships final deletes behind the counted confirmation and export first. | aligned | |
+| R1.7 | v1 | P1 | Deferred past v1 (F224): deletes are final behind the counted confirmation and export first, and E10 does not render. | deferred | |
 | R1.8 | v1 | P0 | "Export collection" on the collection surface and "Export swatch" in an item's detail open the Data Export PRD's E1 at collection and at single-item scope respectively (its R1.1a). | aligned | |
 | R1.9 | v1 | P1 | "All items" renders E13 and lists every item of every collection in the file, one row per item, with R2.1's columns other than imported columns and then a Collection column, by collection name and then queue order until a view sort is applied. Items sharing a Swatch Code in different collections are separate rows, each naming its own collection and showing its own collection's working-set values. | aligned | |
 | R1.10 | v1 | P1 | The All items view offers search — matching anywhere in a collection's name too, and imported values as R3.1 does — filters, view sorts, the lightness, chroma and hue sorts, "Find similar" and each item's detail as the collection surface does, each item carrying its own simulated mark in place of the device PRD's E22. It offers no reordering, no multi-item selection or bulk operation, and no collection rename, delete or export. | aligned | |
@@ -593,7 +593,7 @@ trust (F82, F134).
 | 7 | What decides that the display cannot show a colour: which gamut, which rendering intent, and a display reporting none? | Answered by F209 (D61): the display check's test — adapt the current value to the display's white by Bradford and test it against the display's reported gamut under relative colorimetric at zero tolerance, treating a display reporting none as sRGB — ratified as v1's value; the Data Foundation PRD's R3.4 states the stored flag's own test (F127, F146), unaffected by this ratification. | | Closed — the owner (F209); the results file carries the answer. | R2.5, M2 | aligned |
 | 8 | Does renaming an imported column change the name the file stores? | Answered by F9 (R4.8): yes. | | Closed — the owner (F9); the results file carries the answer. | R4.8 | aligned |
 | 9 | How is deleting a selection confirmed? | Answered by F7 (R6.3): by the Data Foundation PRD's E33. | | Closed — the owner (F7); the results file carries the answer. | R6.3 | aligned |
-| 10 | When may undo of a delete be built? | The Data Foundation PRD's OQ 20 gates its R6.3; if it keeps pending content in the file, the crash route and the deleted state are restated. | R1.7 is not built and E10 does not appear. | The Data Foundation PRD's OQ 20. | R1.7 | pre-alignment |
+| 10 | When may undo of a delete be built? | Not in v1 (F224; the Data Foundation PRD's F71). | R1.7 is not built and E10 does not appear. | Closed 2026-12-29 — owner. | R1.7 | answered |
 | 11 | Which published ΔE2000 values do the "Find similar" and distance cases use? | Answered by OQ 11's closer, run 2026-09-26: F64's interim, CIEDE2000 test pairs 1–5 from Sharma, Wu and Dalal (2005), confirmed as v1's value. Use the pairs as the journeys quote them. Every quoted pair checked against the published table with no discrepancy. | | Closed — engineering's check, 2026-09-26; the results file carries the answer. | R3.7, R5.4, R5.8 | aligned |
 | 12 | IMPORTED_COLUMNS_CEILING: how wide may a collection's imported data be while the budgets hold? | Answered by F209 (D61): F43's candidate, 20 columns of 200 characters, ratified as v1's value. | | Closed — the owner (F209); the results file carries the answer. | R8.1, R8.2 | aligned |
 

@@ -707,6 +707,14 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 **Closed 2026-09-26 ([the Nix Toolkit import review's round 8](../../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-8--confirmation-2026-09-26)):** For F77, peer review closed 2026-09-26 after eight rounds, every amendment row aligned by all nine lenses; re-locked on merge.
 
+### F78 — Samples-per-row never changes mid-session (2026-12-29)
+
+**Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+
+**Decision:** R1.3's count changes only between sessions, so one session never mixes set sizes. Closes OQ 9.
+
+**Carried by:** R1.3, OQ 9, Traceability.
+
 ## Fence → row map
 
 Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Where a row names a fence it is for provenance only and no row re-argues one; this map is the link. Letters `R8.1a`–`R8.1k` are the rows of the state-by-exit table in that document's [§8](prd-capture-mode.md#8-deferred-row-review-and-corrections), in the order they appear.
@@ -736,6 +744,7 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F75** Collection Mode round-5 mirror — R8.14, Collection Mode obligation line, Traceability.
 - **F76** Collection Mode round-6 mirror — R9.9, Collection Mode obligation line, Traceability.
 - **F77** Nix Toolkit import mirror — R1.10, M8, §12's Placeholders paragraph, Inventory import obligation line, Traceability.
+- **F78** no mid-session sample-count change — R1.3, OQ 9, Traceability.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings
