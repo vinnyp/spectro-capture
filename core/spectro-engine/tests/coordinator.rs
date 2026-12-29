@@ -1291,3 +1291,48 @@ fn release_deadline_leaves_pending_connect_to_its_own_deadline() {
         Some(&DeviceId("requested".into()))
     );
 }
+
+#[test]
+fn release_deadline_at_the_thread_limit_keeps_the_live_connection_usable() {
+    let h = Harness::new();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.engine
+        .connect(DeviceId("a".into()), Initiator::User)
+        .unwrap();
+    let EngineEvent::Connecting {
+        connection: abandoned,
+        operation: abandoned_op,
+    } = h.next()
+    else {
+        panic!()
+    };
+    h.fake.wait_call("connect");
+    let mut current = (abandoned, abandoned_op);
+    for count in 2..=MAX_DEVICE_CALL_THREADS {
+        h.engine
+            .connect(DeviceId("a".into()), Initiator::User)
+            .unwrap();
+        assert!(matches!(h.next(), EngineEvent::ConnectSuperseded { .. }));
+        h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
+        let EngineEvent::Connecting {
+            connection,
+            operation,
+        } = h.next()
+        else {
+            panic!()
+        };
+        current = (connection, operation);
+        h.fake.wait_connects(count);
+    }
+    // The device can report success even though its connect call has not returned.
+    let connected = || EventKind::Connected(spectro_device_sim::demo_state());
+    h.fake.emit(current.0, Some(current.1), connected());
+    assert!(matches!(h.next(), EngineEvent::Connected { .. }));
+    h.fake.emit(abandoned, Some(abandoned_op), connected());
+    assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
+    h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
+    h.engine.start_session().unwrap();
+    assert!(matches!(h.next(), EngineEvent::SessionStarted { .. }));
+    h.engine.trigger().unwrap();
+    assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
+}

@@ -389,6 +389,10 @@ impl Loop {
     }
     fn worker(&mut self, fresh: bool) -> bool {
         if fresh {
+            // Check first: a live connection still needs its worker when no other can start.
+            if self.live.load(Ordering::Acquire) >= MAX_DEVICE_CALL_THREADS {
+                return false;
+            }
             self.worker = None;
         }
         if self.worker.is_none() {
