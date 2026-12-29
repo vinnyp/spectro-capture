@@ -70,7 +70,11 @@ jobs:
           name: swift-tests-${{ matrix.sanitizer }}
       - run: tar -xzf swift-tests.tgz
       # No build on the floor OS: a failure here requires the KTD5/ADR-0006 review.
-      - run: xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
+      # The tests link Xcode's own Testing library, and the image's default Xcode 16.4 is too
+      # old to load tests built by Xcode 27. This picks a newer runner; it does not rebuild.
+      - env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
 
   rust-tests:
     runs-on: xcode-27
