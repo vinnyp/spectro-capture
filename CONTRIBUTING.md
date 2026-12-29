@@ -4,14 +4,28 @@ Thanks for your interest. Please read this whole document before opening a PR �
 
 ## Where the project is
 
-SpectroCapture is currently **design, not code**. The repository holds a product vision, product requirements, research briefs and the first accepted architecture decisions. No source code exists yet.
+The Rust workspace in `core/` follows [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md). Read the product vision and accepted ADRs before changing code. New boundaries or dependencies need an ADR amendment.
 
-**Code contributions will open once the remaining architecture ADRs land** (see the [decision queue](docs/decisions/README.md#decision-queue)). Until then, the most useful way to contribute is to:
-- Read [`docs/product/vision.md`](docs/product/vision.md) and the research in [`docs/briefs/`](docs/briefs)
-- Open a GitHub Issue or Discussion if you spot a gap, a contradiction, or a question the research didn't answer
-- Weigh in on open questions once they're posted for discussion (see [AGENTS.md](AGENTS.md) §3 for the current Decided / Recommended / Open list)
+## Core checks
 
-If you show up with a PR that adds source code before an architecture ADR exists for the area it touches, expect it to be redirected to a design discussion first, not merged.
+Install Rust with rustup and Python 3. From the repository root:
+
+```sh
+cd core
+rustup show
+cargo install cargo-nextest --locked --version 0.9.154
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --workspace
+cargo nextest run --workspace --all-features
+cargo test --doc --workspace
+cd ..
+scripts/check-crate-deps
+python3 -m unittest discover -s scripts/tests
+```
+
+The toolchain file pins Rust 1.100.0, rustfmt and clippy. Core CI runs on Linux without hardware. Test controls are off by default; `--all-features` enables them.
 
 ## Ground rules
 
@@ -29,7 +43,7 @@ These apply to every contribution, code or otherwise. See [AGENTS.md](AGENTS.md)
 4. A maintainer reviews it. Expect discussion before merge, especially for anything touching scope or architecture.
 5. Once approved, a maintainer merges it. Nobody pushes directly to `main`.
 
-Once code exists: any PR that touches device-facing code should carry the `needs-hardware-verify` label. That label is **proposed, not yet created** — if you open the first such PR, create it.
+Any PR that touches device-facing code should carry the `needs-hardware-verify` label. That label is **proposed, not yet created** — if you open the first such PR, create it.
 
 ## Testing without hardware
 
@@ -73,7 +87,7 @@ with `Context`, `Decision`, and `Consequences` sections. A recommendation in a r
 
 ## Code style
 
-Not yet defined. SwiftFormat/SwiftLint configuration will land with the first code PR, once the architecture ADRs settle what the codebase looks like. Don't assume a style convention that isn't written down yet.
+Rust uses rustfmt and the workspace lints. CI treats clippy warnings as errors. Swift tooling is deferred to the shell work.
 
 ## Reporting issues
 

@@ -1,0 +1,65 @@
+name: core
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  format-and-boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        working-directory: core
+        run: rustup show
+      - name: Check formatting
+        working-directory: core
+        run: cargo fmt --check
+      - name: Check crate boundaries and SQL
+        run: scripts/check-crate-deps
+      - name: Test the boundary checker
+        run: python3 -m unittest discover -s scripts/tests
+
+  clippy:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        features: ["", "--all-features"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        working-directory: core
+        run: rustup show
+      - name: Lint
+        working-directory: core
+        run: cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        working-directory: core
+        run: rustup show
+      # Prebuilt, because compiling nextest takes minutes. Pinned by commit: it is a third-party action.
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: nextest@0.9.154
+      - name: Test default features
+        working-directory: core
+        run: cargo nextest run --locked --workspace
+      - name: Test all features
+        working-directory: core
+        run: cargo nextest run --locked --workspace --all-features
+      - name: Test documentation
+        working-directory: core
+        run: cargo test --locked --doc --workspace

@@ -79,9 +79,11 @@ Worktree → branch → PR → attended merge. Never commit or push directly to 
 
 ## 7. Repo map
 
-There is no code yet. Current tree:
+The Rust workspace is in place. Current tree:
 
 ```
+core/                         — Rust workspace, toolchain and crate boundaries (ADR-0005)
+scripts/                      — dependency checks and their Python tests
 docs/
   product/vision.md          — product vision, scope, personas, journeys
   product/README.md          — the PRD index
@@ -100,6 +102,7 @@ docs/decisions/               — ADRs (0001, 0002, 0003, 0005 and 0006 accepted
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
 lefthook.yml                   — pre-commit hook config (runs gitleaks)
+.github/workflows/core.yml     — CI: Rust format, dependency checks, lint and tests
 .github/workflows/gitleaks.yml — CI: gitleaks on push/PR
 LICENSE                       — MIT
 ```
