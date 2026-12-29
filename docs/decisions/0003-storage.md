@@ -1,6 +1,6 @@
 # ADR-0003: Storage — the file, its history, and how deleted text leaves it
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-29)
 **Date:** 2026-12-29
 **Depends on:** [ADR-0001](0001-rust-core-swiftui-shell.md), [ADR-0005](0005-module-layout-and-runtime.md) (one writer thread, the coordinator), [ADR-0006](0006-minimum-macos-version.md) (macOS 15.0)
 **Evidence:** [storage spike](../briefs/storage-spike-results.md); [Data Foundation PRD](../product/data-foundation/prd-data-foundation.md) and its decisions F1–F73; the ADR-0003 inputs in the [decision queue](README.md#decision-queue) and [post-lock list](../product/post-lock.md)
@@ -20,7 +20,7 @@ The app keeps everything in one SQLite file that belongs to the user. This forma
 
 - **The app ships its own SQLite,** bundled through `rusqlite` and pinned. It never uses the macOS system library, which did not issue a full flush in the spike. The version is never older than 3.55.0: 3.43.2 left some deleted text behind in the review's fuzz test even with `secure_delete` on. That fuzz test runs in CI.
 - **Settings on the writer connection:** WAL, `synchronous=FULL`, `fullfsync=ON`, `checkpoint_fullfsync=ON`, `secure_delete=ON`, `temp_store=MEMORY`, `foreign_keys=ON`, `trusted_schema=OFF`, automatic checkpoints off. They are read back at every open, and the file does not open for writing if one is wrong.
-- **Lowest reader version (`SQLITE_READER_FLOOR`): 3.43.2,** the version reported for macOS 15.0. The owner ratifies this value with this ADR. The schema uses only features that version reads: `STRICT` tables, ordinary and partial indexes, and triggers. It uses no generated columns, full-text tables or app-defined functions.
+- **Lowest reader version (`SQLITE_READER_FLOOR`): 3.43.2,** the version reported for macOS 15.0. The owner ratified this value with this ADR. The schema uses only features that version reads: `STRICT` tables, ordinary and partial indexes, and triggers. It uses no generated columns, full-text tables or app-defined functions.
 - **`ANALYZE` and `PRAGMA optimize` are banned** by a CI check, because the statistics they store can keep deleted text.
 - **Connections:** one writer, two readers for browsing, and a separate reader for each export or Save a copy.
 - No production file-access layer is needed, so `spectro-store-vfs` stays test-only.

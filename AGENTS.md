@@ -35,6 +35,7 @@ Source of truth, in this order:
 - v1 instruments: Nix Spectro 2 and Spectro L, with the Spectro 2 as the model the project verifies on; nothing the project publishes contains the Nix SDK or a license key, so the published app has no live instrument support and the live build is made locally with the builder's own SDK copy and key ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md))
 - Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
 - macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
+- Storage ([ADR-0003](docs/decisions/0003-storage.md)): the app bundles its own SQLite (3.55.0 or later), the file must stay readable by `sqlite3` 3.43.2, one writer connection, no stored search index, no `INSERT OR REPLACE` and no `ANALYZE`; the full table definitions are reviewed before any release writes a user's file
 - Swift 6 strict concurrency from the first commit; Swift Testing for new tests, XCTest for UI tests (ADR-0001)
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
@@ -47,7 +48,6 @@ Source of truth, in this order:
 - Sandboxed vs. unsandboxed. The architecture research is explicit that this is "a deliberate decision, not an assumed requirement" — don't default to either.
 - The capture → collection "seam" — the two capture-mode research passes disagree on this. The first pass recommended capture as a full-window modal takeover that hands off to the collection when the session ends; the v2 pass reverses that, recommends writing directly into the live collection, and says explicitly it should be re-opened before the ADR is written. Do not implement either version's proposal as if it were settled.
 - CxF import/export and migration from vendor apps other than the Nix Toolkit — the Toolkit's CSV export imports in v1 with its readings ([Inventory Import §6](docs/product/import/prd-inventory-import.md#6-nix-toolkit-exports)); the rest stays an open research gap.
-- The blob and derived-value schema for stored measurements.
 
 ## 4. Non-negotiables
 
@@ -93,7 +93,7 @@ docs/
   product/collection-mode/   — the Collection Mode PRD and its companions
   briefs/                    — research briefs + results (see §2)
 docs/solutions/               — documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (module, tags, problem_type); created with the first one
-docs/decisions/               — ADRs (0001, 0002, 0005 and 0006 accepted; the README holds the queue)
+docs/decisions/               — ADRs (0001, 0002, 0003, 0005 and 0006 accepted; the README holds the queue)
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
 lefthook.yml                   — pre-commit hook config (runs gitleaks)
@@ -101,7 +101,7 @@ lefthook.yml                   — pre-commit hook config (runs gitleaks)
 LICENSE                       — MIT
 ```
 
-Source code lands where [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md) says: the Rust workspace in `core/`, and the Swift packages and Xcode project in `apple/`. Follow its dependency rules. A crate, target or dependency it does not list needs a change to the ADR first. Product code still waits on ADR-0003; ADR-0004 is exempt, because its two prototypes have to be built before it can be decided.
+Source code lands where [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md) says: the Rust workspace in `core/`, and the Swift packages and Xcode project in `apple/`. Follow its dependency rules. A crate, target or dependency it does not list needs a change to the ADR first. The ADRs product code waited on are accepted. ADR-0004 is still open, because its two prototypes have to be built before it can be decided.
 
 ## 8. Vocabulary
 

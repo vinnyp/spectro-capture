@@ -829,3 +829,9 @@ Source: the owner's decisions N1–N15 in [the Nix Toolkit import review log's R
 - **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
 - **Decision:** A write refused because another app holds the file's write lock is retried for LOCK_RETRY_WINDOW, candidate 2 s. If still refused, the app says another app is using the file: E36 outside capture, and in capture the device PRD's E34 halt, which keeps the reading for "Try saving again". The wording of both states and the 2 s candidate are Claude's proposals, not part of the owner's answer. A clearing or wipe never raises either state.
 - **Rows:** R1.10, R7.6r, E36; the Device Management PRD's R5.10 and E34.
+
+### F74 — The reader floor is SQLite 3.43.2 (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29 ("Yes I accept"), ratifying ADR-0003 and this value together.
+- **Decision:** SQLITE_READER_FLOOR is 3.43.2, the version reported for macOS 15.0. That report rests on one secondary source; the first store PR confirms it on macOS 15.0, and a different version there returns to the owner.
+- **Rows:** R1.2, R5.6, R7.1, OQ 2.

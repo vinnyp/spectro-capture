@@ -17,7 +17,7 @@ If you search for software that talks to a consumer spectrophotometer, what you'
 
 ## Status
 
-**Pre-code.** There is no application yet. This repository holds the product vision, the product requirements, research, and the architecture decisions made so far in [`docs/decisions/`](docs/decisions/README.md). The storage design is the main decision still open before code starts.
+**Pre-code.** There is no application yet. This repository holds the product vision, the product requirements, research, and the architecture decisions made so far in [`docs/decisions/`](docs/decisions/README.md). The decisions that had to come before code are made, including the storage design; the engineering plan is next.
 
 Read the docs before assuming anything about how this will be built:
 - [`docs/product/vision.md`](docs/product/vision.md) — what this is, who it's for, scope
