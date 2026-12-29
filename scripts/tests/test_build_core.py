@@ -54,21 +54,29 @@ class BuildCoreTests(unittest.TestCase):
         self.assertEqual(self.pointer.resolve(), self.previous)
         self.assertEqual(list(self.previous.parent.iterdir()), [self.previous])
 
+    def fake_run(self, args, **kwargs):
+        if args[:2] == ("cargo", "build"):
+            library = self.root / "core/target/aarch64-apple-darwin/release/libspectro_ffi.a"
+            library.parent.mkdir(parents=True, exist_ok=True)
+            library.write_bytes(b"test-controls" if "test-controls" in args else b"shipping")
+        if "spectro-bindgen" in args:
+            self.assertIn("--module-name", args)
+            self.assertNotIn("--xcframework", args)
+            destination = Path(args[-1])
+            (destination / "SpectroBindings.swift").write_text("// synthetic binding")
+            (destination / "SpectroBindingsFFI.h").write_text("// synthetic header")
+            (destination / "module.modulemap").write_text("module SpectroBindingsFFI {}")
+        return subprocess.CompletedProcess(args, 0)
+
+    def test_closed_output_keeps_published_generation(self):
+        with patch.dict(builder.os.environ, {"CARGO_TARGET_DIR": str(self.root / "core/target")}), patch.object(builder.subprocess, "run", side_effect=self.fake_run), patch("builtins.print", side_effect=BrokenPipeError):
+            with self.assertRaises(BrokenPipeError):
+                builder.main()
+        self.assertTrue(self.pointer.is_dir())
+        self.assertTrue((self.pointer / "SpectroFFI.xcframework/macos-arm64/libspectro_ffi.a").is_file())
+
     def test_variant_switch_publishes_matching_source_and_library(self):
-        def run(args, **kwargs):
-            if args[:2] == ("cargo", "build"):
-                library = self.root / "core/target/aarch64-apple-darwin/release/libspectro_ffi.a"
-                library.parent.mkdir(parents=True, exist_ok=True)
-                library.write_bytes(b"test-controls" if "test-controls" in args else b"shipping")
-            if "spectro-bindgen" in args:
-                self.assertIn("--module-name", args)
-                self.assertNotIn("--xcframework", args)
-                destination = Path(args[-1])
-                (destination / "SpectroBindings.swift").write_text("// synthetic generated binding\n")
-                (destination / "SpectroBindingsFFI.h").write_text("// synthetic header\n")
-                (destination / "module.modulemap").write_text("module SpectroBindingsFFI {}\n")
-            return subprocess.CompletedProcess(args, 0)
-        with patch.dict(builder.os.environ, {"CARGO_TARGET_DIR": str(self.root / "core/target")}), patch.object(builder.subprocess, "run", side_effect=run):
+        with patch.dict(builder.os.environ, {"CARGO_TARGET_DIR": str(self.root / "core/target")}), patch.object(builder.subprocess, "run", side_effect=self.fake_run):
             for variant in ("shipping", "test-controls", "shipping"):
                 with self.subTest(variant=variant), patch.object(sys, "argv", [str(SCRIPT), variant]):
                     builder.main()

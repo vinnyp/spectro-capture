@@ -27,6 +27,7 @@ pub enum Rejection {
     NoSession,
     SessionHalted,
     NotConnected,
+    SerialUnknown,
     SessionAlreadyStarted,
     ConnectionInProgress,
     ExplicitSwitchRequired,
@@ -52,6 +53,9 @@ pub enum EngineEvent {
     },
     ConnectionFailed {
         error: ConnectionFailure,
+    },
+    ReleaseFailed {
+        error: DeviceError,
     },
     Disconnected,
     SessionStarted {
@@ -115,12 +119,13 @@ enum Message {
     Shutdown,
     Device(DeviceEvent),
     Takeover(ConnectionId),
+    ReleaseDeadline(ConnectionId, OperationId),
     Liveness(ConnectionId, OperationId),
     CallFinished(
         u64,
         ConnectionId,
         OperationId,
-        bool,
+        CallKind,
         Result<(), DeviceError>,
     ),
     ListenerFailed,
@@ -160,6 +165,9 @@ impl Engine {
                     .is_err()
                     {
                         let _ = failure.send(Message::ListenerFailed);
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            sink.on_event(EngineEvent::Fatal)
+                        }));
                         break;
                     }
                     if stop {
@@ -228,6 +236,13 @@ impl Drop for Engine {
         let _ = self.shutdown();
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    Connect,
+    Disconnect,
+    Cancel,
+    Measure,
+}
 enum Call {
     Connect(DeviceId),
     Disconnect,
@@ -261,7 +276,12 @@ impl Worker {
             .spawn(move || {
                 let _guard = guard;
                 for Job(c, o, call) in rx {
-                    let cancellation = matches!(&call, Call::Cancel);
+                    let kind = match &call {
+                        Call::Connect(_) => CallKind::Connect,
+                        Call::Disconnect => CallKind::Disconnect,
+                        Call::Cancel => CallKind::Cancel,
+                        Call::Measure => CallKind::Measure,
+                    };
                     let result =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match call {
                             Call::Connect(d) => device.connect(c, o, d),
@@ -277,13 +297,7 @@ impl Worker {
                         }
                     };
                     // Drain already queued cleanup even after shutdown drops the reply receiver.
-                    let _ = reply.send(Message::CallFinished(
-                        generation,
-                        c,
-                        o,
-                        cancellation,
-                        result,
-                    ));
+                    let _ = reply.send(Message::CallFinished(generation, c, o, kind, result));
                 }
             })
             .expect("could not start device call worker");
@@ -329,7 +343,7 @@ struct Loop {
     session: Option<Session>,
     scan: Option<OperationId>,
     takeover: Option<PendingConnect>,
-    releasing: Option<ConnectionId>,
+    releasing: Option<(ConnectionId, OperationId)>,
 }
 impl Loop {
     fn new(
@@ -456,7 +470,14 @@ impl Loop {
     }
     fn release_connection(&mut self, c: ConnectionId) {
         let o = OperationId(self.id());
-        self.releasing = Some(c);
+        self.releasing = Some((c, o));
+        let tx = self.tx.clone();
+        self.clock.schedule(
+            CONNECT_TAKEOVER_DEADLINE,
+            Box::new(move || {
+                let _ = tx.send(Message::ReleaseDeadline(c, o));
+            }),
+        );
         if let Some(w) = &mut self.worker {
             w.call(c, o, Call::Disconnect);
         }
@@ -488,7 +509,7 @@ impl Loop {
             self.worker.as_mut().unwrap().call(c, o, Call::Cancel);
             self.emit(EngineEvent::ConnectSuperseded { connection: c });
         } else if self.worker.as_ref().is_some_and(|w| w.pending > 0) {
-            self.schedule_connect(device, self.releasing, false);
+            self.schedule_connect(device, self.releasing.map(|(c, _)| c), false);
         } else {
             self.begin_connect(device);
         }
@@ -515,6 +536,14 @@ impl Loop {
                 }
         });
         if !valid {
+            if matches!(&event.kind, EventKind::Connected(_))
+                && self
+                    .connection
+                    .as_ref()
+                    .is_none_or(|c| c.id != event.connection_id)
+            {
+                self.release_connection(event.connection_id);
+            }
             self.emit(EngineEvent::StaleResult {
                 connection: event.connection_id,
                 operation: event.operation_id,
@@ -597,6 +626,10 @@ impl Loop {
                         self.reject(Rejection::SessionAlreadyStarted);
                     } else if let Some(c) = &self.connection {
                         if let Some(state) = &c.state {
+                            if state.identity.serial.is_none() {
+                                self.reject(Rejection::SerialUnknown);
+                                continue;
+                            }
                             let identity = state.identity.clone();
                             self.session = Some(Session {
                                 identity: identity.clone(),
@@ -668,20 +701,42 @@ impl Loop {
                         self.finish_connect(true);
                     }
                 }
-                Message::CallFinished(g, c, o, cancellation, result) => {
+                Message::ReleaseDeadline(c, o) => {
+                    // A pending connect owns cleanup and its own deadline.
+                    if self.takeover.is_none()
+                        && self.releasing == Some((c, o))
+                        && self.worker.as_ref().is_some_and(|w| w.pending > 0)
+                        && self.worker(true)
+                    {
+                        self.worker.as_mut().unwrap().call(c, o, Call::Disconnect);
+                    }
+                }
+                Message::CallFinished(g, c, o, kind, result) => {
                     if let Some(w) = &mut self.worker
                         && w.generation == g
                     {
                         w.pending -= 1;
                     }
-                    if let Err(error) = result {
+                    if kind == CallKind::Disconnect {
+                        if self.releasing == Some((c, o)) {
+                            self.releasing = None;
+                        }
+                        if let Err(error) = result
+                            && !matches!(
+                                error,
+                                DeviceError::StaleConnection | DeviceError::NotConnected
+                            )
+                        {
+                            self.emit(EngineEvent::ReleaseFailed { error });
+                        }
+                    } else if let Err(error) = result {
                         self.event(DeviceEvent {
                             connection_id: c,
                             operation_id: Some(o),
                             kind: EventKind::Failed(error),
                         });
                     }
-                    if cancellation
+                    if kind == CallKind::Cancel
                         && result.is_err()
                         && let Some(pending) = &mut self.takeover
                         && pending.old == Some(c)

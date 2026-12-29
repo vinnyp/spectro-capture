@@ -60,33 +60,72 @@ def openstep(source):
     return value()
 
 
+STRING_START = re.compile(r'(\#*)("""|")')
+
+
+def comment_end(source, i):
+    if source.startswith("//", i):
+        end = source.find("\n", i)
+        return len(source) if end < 0 else end
+    depth = 1
+    i += 2
+    while i < len(source) and depth:
+        if source.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif source.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
+def interpolation_end(source, i):
+    # i follows the opening parenthesis. Ignore the expression, including any
+    # nested literals/comments, without mistaking their quotes for the outer end.
+    depth = 1
+    while i < len(source) and depth:
+        if source.startswith(("//", "/*"), i):
+            i = comment_end(source, i)
+        elif match := STRING_START.match(source, i):
+            i = string_end(source, match)
+        else:
+            if source[i] == "(":
+                depth += 1
+            elif source[i] == ")":
+                depth -= 1
+            i += 1
+    return i
+
+
+def string_end(source, match):
+    hashes, quote = match.groups()
+    delimiter = quote + hashes
+    escape = "\\" + hashes
+    i = match.end()
+    while i < len(source):
+        if source.startswith(delimiter, i):
+            return i + len(delimiter)
+        if source.startswith(escape + "(", i):
+            i = interpolation_end(source, i + len(escape) + 1)
+        elif source.startswith(escape, i):
+            i += len(escape) + 1
+        else:
+            i += 1
+    return i
+
+
 def code_only(source):
     # Preserve import tokens, erase nested Swift comments and literal contents.
     result = []
     i = 0
     while i < len(source):
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            i = len(source) if end < 0 else end
-        elif source.startswith("/*", i):
-            depth = 1
-            i += 2
-            while i < len(source) and depth:
-                if source.startswith("/*", i):
-                    depth += 1
-                    i += 2
-                elif source.startswith("*/", i):
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
+        if source.startswith(("//", "/*"), i):
+            i = comment_end(source, i)
             result.append(" ")
-        elif source[i] == '"':
-            delimiter = '"""' if source.startswith('"""', i) else '"'
-            i += len(delimiter)
-            while i < len(source) and not source.startswith(delimiter, i):
-                i += 2 if source[i] == "\\" else 1
-            i += len(delimiter)
+        elif match := STRING_START.match(source, i):
+            i = string_end(source, match)
             result.append(" ")
         else:
             result.append(source[i])
@@ -101,9 +140,9 @@ def scan(path, name, dependencies):
         generated = (name == "SpectroCore" and file.name == "Bindings.swift"
                      and file.is_symlink() and file.readlink() == Path("../../Generated/Swift/SpectroBindings.swift"))
         source = code_only(file.read_text())
-        if not generated and re.search(r"@\s*unchecked\s+Sendable\b", source):
+        if not generated and re.search(r"@\s*unchecked\s+(?:Swift\s*\.\s*)?Sendable\b", source):
             errors.append(f"{file}: handwritten @unchecked Sendable")
-        for module in re.findall(r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?(\w+)", source):
+        for module in re.findall(r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?(\w+)`?", source):
             if "nix" in module.lower() and name != "NixDevice":
                 errors.append(f"{file}: vendor SDK import outside NixDevice: {module}")
             elif module not in dependencies | SYSTEM_MODULES:

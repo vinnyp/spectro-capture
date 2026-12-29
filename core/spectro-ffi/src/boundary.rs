@@ -349,6 +349,7 @@ pub enum Rejection {
     NoSession,
     SessionHalted,
     NotConnected,
+    SerialUnknown,
     SessionAlreadyStarted,
     ConnectionInProgress,
     ExplicitSwitchRequired,
@@ -360,6 +361,7 @@ impl From<e::Rejection> for Rejection {
             e::Rejection::NoSession => Self::NoSession,
             e::Rejection::SessionHalted => Self::SessionHalted,
             e::Rejection::NotConnected => Self::NotConnected,
+            e::Rejection::SerialUnknown => Self::SerialUnknown,
             e::Rejection::SessionAlreadyStarted => Self::SessionAlreadyStarted,
             e::Rejection::ConnectionInProgress => Self::ConnectionInProgress,
             e::Rejection::ExplicitSwitchRequired => Self::ExplicitSwitchRequired,
@@ -393,6 +395,9 @@ pub enum EngineEvent {
     },
     ConnectionFailed {
         error: ConnectionFailure,
+    },
+    ReleaseFailed {
+        error: DeviceError,
     },
     Disconnected,
     SessionStarted {
@@ -451,6 +456,9 @@ impl From<e::EngineEvent> for EngineEvent {
                     }
                     e::ConnectionFailure::DeviceCallLimit => ConnectionFailure::DeviceCallLimit,
                 },
+            },
+            e::EngineEvent::ReleaseFailed { error } => Self::ReleaseFailed {
+                error: error.into(),
             },
             e::EngineEvent::Disconnected => Self::Disconnected,
             e::EngineEvent::SessionStarted { identity } => Self::SessionStarted {

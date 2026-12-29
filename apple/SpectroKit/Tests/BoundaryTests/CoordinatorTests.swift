@@ -94,6 +94,8 @@ final class CoordinatorTests: XCTestCase {
         h.clock.advance(1)
         guard case let .connecting(new, _) = try h.events.next() else { throw Failure.wrongEvent }
         XCTAssertTrue(new != old)
+        let target = try h.call(.connect, returned: false)
+        XCTAssertEqual(target.device, "user")
         try h.engine.shutdown()
         XCTAssertTrue(try h.nextAfterCleanup() == .shutdown)
         try h.engine.shutdown()
@@ -112,7 +114,8 @@ final class CoordinatorTests: XCTestCase {
         _ = try h.call(.cancel, returned: true)
         guard case let .connecting(new, _) = try h.events.next() else { throw Failure.wrongEvent }
         XCTAssertTrue(new > old)
-        _ = try h.call(.connect, returned: true)
+        let target = try h.call(.connect, returned: true)
+        XCTAssertEqual(target.device, "user")
         h.clock.advance(0)
         guard case let .connected(connection, _) = try h.nextAfterCleanup() else { throw Failure.wrongEvent }
         XCTAssertTrue(connection == new)
@@ -216,4 +219,53 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertTrue(try h.events.next() == .shutdown)
         h.fake.releaseCalls()
     }
+    func testOldMeasurementCannotConsumeLaterSessionsScan() throws {
+        let h = Harness(); let (c, old) = try h.scan()
+        try h.engine.endSession()
+        XCTAssertTrue(try h.events.next() == .sessionEnded)
+        let cancel = try h.call(.cancel, returned: true)
+        XCTAssertEqual(cancel.operation, old)
+        try h.engine.startSession(); _ = try h.events.next()
+        try h.engine.trigger()
+        guard case let .triggerAccepted(_, current) = try h.events.next() else { throw Failure.wrongEvent }
+        _ = try h.call(.measure, returned: true)
+        let value = Measurement(identity: FakeDevice.identity, modes: [], rawPayload: nil)
+        h.fake.emit(DeviceEvent(connection: c, operation: old, kind: .measured(measurement: value)))
+        XCTAssertTrue(try h.events.next() == .staleResult(connection: c, operation: old))
+        try h.engine.trigger()
+        XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .scanInFlight))
+        h.fake.emit(DeviceEvent(connection: c, operation: current, kind: .measured(measurement: value)))
+        guard case let .measurement(_, operation, _) = try h.events.next() else { throw Failure.wrongEvent }
+        XCTAssertEqual(operation, current)
+    }
+
+    func testLateMeasurementsAfterHaltAndDisconnectStayStale() throws {
+        for disconnect in [false, true] {
+            let h = Harness(); let (c, o) = try h.scan()
+            if disconnect { try h.engine.disconnect() } else { h.clock.advance(10_000_000_000) }
+            guard case .halted = try h.events.next() else { throw Failure.wrongEvent }
+            if disconnect { XCTAssertTrue(try h.events.next() == .disconnected) }
+            h.fake.emit(DeviceEvent(connection: c, operation: o, kind: .measured(measurement: Measurement(identity: FakeDevice.identity, modes: [], rawPayload: nil))))
+            XCTAssertTrue(try h.events.next() == .staleResult(connection: c, operation: o))
+            try h.engine.trigger()
+            XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .sessionHalted))
+        }
+    }
+    func testDisconnectEscapesBlockedMeasureAtDeadline() throws {
+        let h = Harness(); let (c, _) = try h.scan(block: true)
+        try h.engine.disconnect()
+        XCTAssertTrue(try h.events.next() == .halted(cause: .disconnected))
+        XCTAssertTrue(try h.events.next() == .disconnected)
+        h.clock.advance(2_000_000_000)
+        let release = try h.call(.disconnect, returned: true)
+        XCTAssertEqual(release.connection, c)
+    }
+    func testReleaseFailureCrossesBoundary() throws {
+        let h = Harness(); _ = try h.connect()
+        h.fake.setUnexpectedError(true)
+        try h.engine.disconnect()
+        XCTAssertTrue(try h.events.next() == .disconnected)
+        XCTAssertTrue(try h.events.next() == .releaseFailed(error: .UnrecognizedDeviceError))
+    }
+
 }

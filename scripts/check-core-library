@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Inspect the actual core archive, independently of Cargo feature declarations."""
+import re
+import sys
+from binary_checks import VENDOR, symbols
+
+TEST_CONTROLS = re.compile(r"spectro_test_controls_marker|TestClock|ClockTask|run_device_conformance|with_test_clock", re.I)
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in {"shipping", "test-controls"}:
+        sys.exit("usage: scripts/check-core-library <shipping|test-controls> <libspectro_ffi.a>")
+    variant, path = sys.argv[1:]
+    try:
+        evidence = symbols(path)
+    except Exception as error:
+        sys.exit(f"Core library inspection could not run: {error}")
+    errors = [f"vendor symbol: {match}" for match in sorted(set(VENDOR.findall(evidence)))]
+    if variant == "shipping":
+        errors += [f"test-controls symbol: {match}" for match in sorted(set(TEST_CONTROLS.findall(evidence)))]
+    elif "spectro_test_controls_marker" not in evidence:
+        errors.append("test-controls marker absent")
+    if errors:
+        sys.exit("\n".join(errors))
+    print(f"Core library: {variant} symbol checks passed.")
+
+
+if __name__ == "__main__":
+    main()

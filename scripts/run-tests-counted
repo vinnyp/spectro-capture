@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Print command output, preserve failures, and require nonempty test summaries."""
+import re
+import subprocess
+import sys
+
+PATTERNS = {
+    "xctest": r"Executed ([1-9][0-9]*) tests?, with 0 failures",
+    "swift": r"Test run with ([1-9][0-9]*) tests?[^\n]* passed\b",
+    "rust": r"test result: ok\. ([1-9][0-9]*) passed; 0 failed",
+}
+
+
+def main():
+    if len(sys.argv) < 4 or sys.argv[1] not in PATTERNS or sys.argv[2] != "--":
+        sys.exit("usage: scripts/run-tests-counted <xctest|swift|rust> -- <command> [...]")
+    mode = sys.argv[1]
+    try:
+        process = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors="replace")
+        counts = {kind: 0 for kind in PATTERNS}
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            for kind, pattern in PATTERNS.items():
+                match = re.search(pattern, line)
+                if match:
+                    counts[kind] += int(match[1])
+        status = process.wait()
+    except OSError as error:
+        sys.exit(str(error))
+    if status:
+        return status if status > 0 else 128 - status
+    required = ("xctest", "swift") if mode == "swift" else (mode,)
+    missing = [kind for kind in required if not counts[kind]]
+    if missing:
+        print("No passing nonzero test summary: " + ", ".join(missing), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

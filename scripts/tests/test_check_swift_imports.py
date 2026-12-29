@@ -65,6 +65,39 @@ class SwiftImportTests(unittest.TestCase):
         self.plant("SystemSeams", '/* outer /* import Bogus */ comment */\n// @unchecked Sendable\nlet label = "import Bogus"\n')
         self.assertEqual(self.check(), [])
 
+    def test_swift_spellings(self):
+        for text in ('@unchecked Swift.Sendable', '@ unchecked  Swift . Sendable'):
+            with self.subTest(text=text):
+                self.plant("SystemSeams", "class Racy: " + text + " {}")
+                self.assertTrue(any("@unchecked Sendable" in e for e in self.check()))
+        for prefix in ("", "public ", "internal ", "package ", "@testable ", "@preconcurrency "):
+            for module in ("SpectroUI", "`SpectroUI`"):
+                with self.subTest(prefix=prefix, module=module):
+                    self.plant("SystemSeams", prefix + "import " + module)
+                    self.assertTrue(any("DIRECT" in e for e in self.check()))
+
+    def test_raw_and_escaped_literals(self):
+        for hashes in ("#", "##", "#####"):
+            for quote in ('"', '"""'):
+                body = '" import Bogus " @unchecked Sendable'
+                if quote == '"""':
+                    body = "\n" + body + "\n"
+                text = 'let s = ' + hashes + quote + body + quote + hashes
+                self.plant("SystemSeams", text + "\nimport Foundation")
+                self.assertEqual(self.check(), [])
+                self.plant("SystemSeams", text + "\nimport SpectroUI")
+                self.assertTrue(any("DIRECT" in e for e in self.check()))
+        self.plant("SystemSeams", r'let s = "escaped \" import Bogus"'+ "\nimport Foundation")
+        self.assertEqual(self.check(), [])
+
+    def test_interpolations_are_literal_contents(self):
+        for hashes in ("", "#", "###"):
+            text = ('let s = ' + hashes + '"' + '\\' + hashes
+                    + '(lookup("import Bogus", nested(1)))"'
+                    + hashes + "\nimport Foundation")
+            self.plant("SystemSeams", text)
+            self.assertEqual(self.check(), [])
+
     def test_app_import_is_checked(self):
         path = self.root / "apple/SpectroCapture"
         path.mkdir(parents=True)

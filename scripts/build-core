@@ -106,11 +106,11 @@ public enum BoundaryTestSupport {
         (stage / "variant").write_text(variant + "\n")
         pointer.symlink_to(stage.relative_to(package), target_is_directory=True)
         os.replace(pointer, package / "Generated")
-        print(f"Published {variant} core at {package / 'Generated'}")
     except BaseException:
         pointer.unlink(missing_ok=True)
         shutil.rmtree(stage)
         raise
+    print(f"Published {variant} core at {package / 'Generated'}")
     # Retain prior successful generations: readers may still have their files open.
 
 

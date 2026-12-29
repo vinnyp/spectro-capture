@@ -24,7 +24,7 @@ public final class BoundaryClock: Sendable {
 
 public final class FakeDevice: ForeignDevice, Sendable {
     public enum Call: Sendable { case connect, measure, cancel, disconnect }
-    public struct Request: Sendable { public let connection: UInt64; public let operation: UInt64; public let call: Call }
+    public struct Request: Sendable { public let connection: UInt64; public let operation: UInt64; public let call: Call; public var device: String? = nil }
     private struct Key: Hashable { let connection: UInt64; let operation: UInt64 }
     private struct State {
         var sink: DeviceEventSink?
@@ -54,12 +54,12 @@ public final class FakeDevice: ForeignDevice, Sendable {
         for _ in 0..<16 { release.signal() }
     }
     private struct Unexpected: Error {}
-    private func enter(_ call: Call, _ c: UInt64, _ o: UInt64) throws {
+    private func enter(_ call: Call, _ c: UInt64, _ o: UInt64, device: String? = nil) throws {
         let (blocked, error) = state.withLock { s in
-            s.requests.append(Request(connection: c, operation: o, call: call))
+            s.requests.append(Request(connection: c, operation: o, call: call, device: device))
             return (s.block == call, s.unexpectedError)
         }
-        onCall(Request(connection: c, operation: o, call: call), false)
+        onCall(Request(connection: c, operation: o, call: call, device: device), false)
         if blocked { release.wait() }
         if error { throw Unexpected() }
     }
@@ -93,8 +93,8 @@ public final class FakeDevice: ForeignDevice, Sendable {
     }
     public func connect(connection: UInt64, operation: UInt64, device: String, sink: DeviceEventSink) throws {
         state.withLock { $0.sink = sink }
-        defer { onCall(Request(connection: connection, operation: operation, call: .connect), true) }
-        try enter(.connect, connection, operation)
+        defer { onCall(Request(connection: connection, operation: operation, call: .connect, device: device), true) }
+        try enter(.connect, connection, operation, device: device)
         state.withLock { $0.connection = connection; $0.connected = false }
         later(DeviceEvent(connection: connection, operation: operation, kind: .connected(state: Self.deviceState)))
     }

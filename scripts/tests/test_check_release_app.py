@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import plistlib
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "check-release-app"
 loader = importlib.machinery.SourceFileLoader("release_check", str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 checker = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(SCRIPT.parent))
 loader.exec_module(checker)
 
 
@@ -45,13 +47,17 @@ class ReleaseAppTests(unittest.TestCase):
 
     def test_test_controls_marker_fails(self):
         self.symbols += "\n_uniffi_spectro_ffi_fn_func_spectro_test_controls_marker"
-        self.assertTrue(any("test_controls" in e for e in self.check()))
+        self.assertTrue(any("spectro_test_controls_marker" in e for e in self.check()))
 
     def test_testing_module_and_vendor_symbol_fail(self):
-        for symbol in ("_$s18SystemSeamsTesting", "_NixSensorSDK_initialize"):
+        for symbol in ("_$s18SystemSeamsTesting", "_NixSensorSDK_initialize", "_$s15NixUniversalSDK10DeviceScanC", "$s9NixDevice0aB0C", "_OBJC_CLASS_$_NixSensor"):
             with self.subTest(symbol=symbol):
                 self.symbols = symbol
                 self.assertTrue(any("forbidden symbol" in e for e in self.check()))
+
+    def test_ordinary_words_pass(self):
+        self.symbols = "_unix Phoenix phoenix"
+        self.assertEqual(self.check(), [])
 
     def test_embedded_vendor_framework_fails(self):
         (self.app / "Contents/Frameworks/NixSensorSDK.framework").mkdir(parents=True)
