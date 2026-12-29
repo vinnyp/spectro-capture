@@ -814,24 +814,52 @@ Source: the owner's decisions N1–N15 in [the Nix Toolkit import review log's R
 
 ### F71 — Undo of a delete is out of v1 (2026-12-29)
 
-- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review closed 2026-12-29.
 - **Decision:** v1 ships final deletes, behind the counted confirmation and export first. Undo would hold deleted text in or beside the file for as long as it stays open, against R6.2a. Supersedes F7's window for v1 and takes the release decision Collection Mode F57 left open. "Undo change", which undoes a bulk edit, is not affected.
 - **Rows:** R6.3, R6.2b, R6.2c, R7.2, OQ 20, E8, E14, E33.
 
 ### F72 — Recalculated colors switch all at once (2026-12-29)
 
-- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review closed 2026-12-29.
 - **Decision:** While a regeneration run is incomplete, views and exports keep the prior derived sets under their own stamps, marked as updating, and the whole run's results become live together. A newer settings change abandons the run and starts one for the newest setting. A close or crash leaves the prior sets live, and the run resumes. A set R5.5f marks unreadable has no prior value to show and stays absent until its own regeneration. The progress record and regeneration's place in R1.11 are ADR-0003's.
 - **Rows:** R3.3, OQ 17.
 
+**Clarified 2026-12-29 ([the 2026-12-29 review](../../agent-reviews/2026-12-29-owner-decisions-peer-review.md)):** a run covers one collection, the switch waits until no session is active, paused or halted, a reading arriving mid-run gets both sets, and R5.5f's repair is separate, all as ADR-0003 §6 states. An export taken mid-run carries the earlier values and says so before writing, with no new column; that form is Claude's proposal for the owner. Also carried by R7.2, R7.5 and Export R1.1u and E1h.
+
 ### F73 — Another app holding the file is a named state (2026-12-29)
 
-- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+- **Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review closed 2026-12-29.
 - **Decision:** A write refused because another app holds the file's write lock is retried for LOCK_RETRY_WINDOW, candidate 2 s. If still refused, the app says another app is using the file: E36 outside capture, and in capture the device PRD's E34 halt, which keeps the reading for "Try saving again". The wording of both states and the 2 s candidate are Claude's proposals, not part of the owner's answer. A clearing or wipe never raises either state.
 - **Rows:** R1.10, R7.6r, E36; the Device Management PRD's R5.10 and E34.
+
+**Clarified 2026-12-29 ([the 2026-12-29 review](../../agent-reviews/2026-12-29-owner-decisions-peer-review.md)):** E34 is for a completed scan's save; any other write the user asked for, in a session or not, raises E36 (E44 for an import) and changes nothing, except that ending a session and quitting always go ahead; a write the app starts itself raises neither. E36's body no longer says what the other app may have changed. Also carried by R7.3j, Collection Mode R8.8 and Import E44.
 
 ### F74 — The reader floor is SQLite 3.43.2 (2026-12-29)
 
 - **Authority:** owner decision, 2026-12-29 ("Yes I accept"), ratifying ADR-0003 and this value together.
 - **Decision:** SQLITE_READER_FLOOR is 3.43.2, the version reported for macOS 15.0. That report rests on one secondary source; the first store PR confirms it on macOS 15.0, and a different version there returns to the owner.
 - **Rows:** R1.2, R5.6, R7.1, OQ 2.
+
+### F75 — Quitting waits for a scan being saved (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+- **Decision:** A completed scan's save already under way finishes before the app quits. If it fails, the quit is cancelled so the reading is not lost unasked.
+- **Rows:** R1.11.
+
+### F76 — Files keep opening from the first real collection on (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+- **Decision:** Every later version opens a file written by any build cleared for a real collection, which the engineering plan calls gate G1. Files from earlier builds hold sample data and may be thrown away.
+- **Rows:** R5.7.
+
+### F77 — What is stored for a colour outside sRGB (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+- **Decision:** The stored sRGB values are unclamped. HSL cannot describe such a colour, so it is worked out from the clipped one, and the gamut-clipped flag says so.
+- **Rows:** R3.1.
+
+### F78 — A first file that can't be created (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+- **Decision:** The app says so plainly and asks for another location. E37's wording is Claude's, as is offering to open a file already there, so that reinstalling the app never looks like lost colours.
+- **Rows:** R1.8, R7.6c, E37.

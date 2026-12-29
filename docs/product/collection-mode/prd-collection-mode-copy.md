@@ -47,7 +47,7 @@ it arrives with those rows, as E10 does with R1.7.
 
 Sibling-owned states that render on this product area's surfaces are their owners' and are not
 restated here: the capture PRD's E1, E2, E3, E23, E24, E25, E26, E28, E33 and E34; the device PRD's
-E22; the Data Foundation PRD's E4, E8, E9, E10, E11, E14, E15, E26, E31, E33, E34 and E35 and its
+E22; the Data Foundation PRD's E4, E8, E9, E10, E11, E14, E15, E26, E31, E33, E34, E35 and E36 and its
 read-only file states; and the Data Export PRD's E1.
 
 ### E1 — No collections yet
@@ -314,3 +314,12 @@ awaiting your answer; restore — Earlier reading used again.
 | R5.4 not-compared | From current | where, both having values in this collection's measurement condition, either was worked out under another illuminant or observer: Not compared — worked out for a different light, viewing angle or measurement condition |
 
 R5.8's Compare slot shows whichever of these lines R5.8 gives, with no label, between the two chips (F216).
+
+## Search loading
+
+Shown in the All items view's search field while [R8.2](prd-collection-mode.md#8-operating-envelope-and-quality-attributes)'s search text loads (F225).
+
+| Variant | Text | Action |
+| :--- | :--- | :--- |
+| Loading | Getting search ready… | none; typing is accepted |
+| Failed | Search couldn't get ready. | Try again |

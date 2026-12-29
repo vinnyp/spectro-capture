@@ -40,7 +40,7 @@ One `## OQ <id>` section per answered question in [prd-data-foundation.md](prd-d
 
 **Answer in part (2026-12-29, owner decision, fence F72):** Prior values stay on screen and in exports, marked as updating, until the whole run is ready and switches at once. A newer settings change abandons the run and starts over. Carried by R3.3.
 
-**Still open:** the progress record and where regeneration fits in R1.11, both ADR-0003's.
+**Progress record and place in R1.11:** settled by [ADR-0003 §6](../../decisions/0003-storage.md).
 
 ## OQ 20 — Undo of a delete
 

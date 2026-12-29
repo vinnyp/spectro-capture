@@ -1,6 +1,6 @@
 # PRD: Data Export
 
-Status: locked (2026-09-16); PR #18 agent-build amendment (2026-09-17–18), F15–F30; Collection Mode seam mirror 2026-09-24 under F31 (§5 and the copy header name DF E33; no row changed; peer review closed 2026-09-25 (PR #21)); Collection Mode round-4 mirror 2026-09-25 under F32 (R1.1 amended with alignment kept; peer review closed 2026-09-25 (PR #21)); Collection Mode round-5 mirror 2026-09-25 under F33 (R1.1 and R4.3 amended with alignment kept; a Collection Mode outbound line added; peer review closed 2026-09-25 (PR #21)); Collection Mode round-6 mirror 2026-09-25 under F34 (R4.3 amended with alignment kept; peer review closed 2026-09-25 (PR #21)); Nix Toolkit mirror 2026-09-26 under F35 (peer review closed 2026-09-26; R1.2 merged 2026-09-27); requirements aligned, not implemented.
+Status: locked (2026-09-16); PR #18 agent-build amendment (2026-09-17–18), F15–F30; Collection Mode seam mirror 2026-09-24 under F31 (§5 and the copy header name DF E33; no row changed; peer review closed 2026-09-25 (PR #21)); Collection Mode round-4 mirror 2026-09-25 under F32 (R1.1 amended with alignment kept; peer review closed 2026-09-25 (PR #21)); Collection Mode round-5 mirror 2026-09-25 under F33 (R1.1 and R4.3 amended with alignment kept; a Collection Mode outbound line added; peer review closed 2026-09-25 (PR #21)); Collection Mode round-6 mirror 2026-09-25 under F34 (R4.3 amended with alignment kept; peer review closed 2026-09-25 (PR #21)); Nix Toolkit mirror 2026-09-26 under F35 (peer review closed 2026-09-26; R1.2 merged 2026-09-27); requirements aligned, not implemented; R1.1u added 2026-12-29 under F36, peer review closed 2026-12-29
 
 Companion files: the journeys are in [prd-data-export-journeys.md](prd-data-export-journeys.md), the shipping copy in [prd-data-export-copy.md](prd-data-export-copy.md), the answers to closed open questions in [prd-data-export-oq-results.md](prd-data-export-oq-results.md), and the owner's decisions in [prd-data-export-fences.md](prd-data-export-fences.md).
 
@@ -54,7 +54,7 @@ This document governs one surface. The table is [R4.4](#4-verifiability)'s rule 
 
 | ID | Surface | What the test lists | Req-IDs | Copy IDs | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| R4.4a | Export surface | All E1–E4 actions; R1.1o–r preview counts/disclosures and P1 gates; collision name pairs | R1.1–R1.3, R1.1o–r, R2.1–R2.5, R3.1 | E1, E1a–g, E2, E3, E4 | 🤝 Aligned |
+| R4.4a | Export surface | All E1–E4 actions; R1.1o–r and R1.1u preview counts/disclosures and P1 gates; collision name pairs | R1.1–R1.3, R1.1o–r, R2.1–R2.5, R3.1 | E1, E1a–g, E2, E3, E4 | 🤝 Aligned |
 
 Evidence and rationale: [fences and research inventory](prd-data-export-fences.md#phase-0--research-inventory-2026-09-09).
 
@@ -102,7 +102,7 @@ These rows apply to both kinds unless the Case cell names one; R1.1b’s common 
 
 #### Preview contract
 
-R1.1o–r govern E1/E1a–g and R4.4a (F28); history clauses require P1 R1.3.
+R1.1o–r and R1.1u govern E1/E1a–h and R4.4a (F28, F36); history clauses require P1 R1.3.
 
 | ID | Input | Required preview |
 | :--- | :--- | :--- |
@@ -110,6 +110,7 @@ R1.1o–r govern E1/E1a–g and R4.4a (F28); history clauses require P1 R1.3.
 | R1.1p | Output population | Count simulated, imported, non-spectral and quarantined reading rows, never-scanned items, and unavailable sample archives; canonical quarantine counts affected item rows; distinguish unavailable archives from unused slots/samples without payload |
 | R1.1q | Fields / renames | Describe present spaces, wavelength data, qualifiers, device serial and payload slots without claiming absent content; disclose that non-spectral readings retain their measured reference, identified by qualifiers; disclose original → emitted pairs from R2.4c |
 | R1.1r | Empty collection | State that the collection is empty and output contains only column names; omit absent-data claims and zero-count clauses, retain applicable kind/destination actions and version disclosure |
+| R1.1u | A recalculation of the collection's colours not yet switched over ([Data Foundation R3.3](../data-foundation/prd-data-foundation.md#3-derived-values-and-gamut-honesty)) | Before writing, E1h says the export has the earlier values; the file carries them under their own stamps, with no added column |
 
 ### 2. Columns, names, dialect, and the version
 

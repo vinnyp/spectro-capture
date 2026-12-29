@@ -136,6 +136,7 @@ All use a synthetic collection of rows A, B and C with three samples per row.
 | ROW_CONFIRM_BUDGET | 250 ms on an internal disk |
 | RESULT_CUE_LATENCY | 100 ms |
 | LIVENESS_TIMEOUT | 10 s |
+| LOCK_RETRY_WINDOW | 2 s |
 | DISCONNECT_DETECTION_TOLERANCE | 1 s |
 | BATTERY_PREFLIGHT_WARN_LEVEL / BLOCK_LEVEL | 20% / 5% |
 | Storage headroom, warn / block | 1 GB / 200 MB |
@@ -248,7 +249,7 @@ Waits on: nothing.
 - **Dependencies:** none.
 - **Files:** `docs/product/post-lock.md`; the Data Foundation, Device Management, Capture Mode and Collection Mode PRDs and their fences files.
 - **Approach:**
-  1. Review DF F71–F73, Device F34, Capture F78 and Collection Mode F224–F225 against the rows they changed.
+  1. Review DF F71–F73, Device F34, Capture F78–F80, Collection Mode F224–F225, DF F75–F78, Device F35 and Export F36 against the rows they changed.
   2. Record that the picker lists the entry under Device R6.1's name, and a connected Demo Device shows R1.7's name with its serial.
   3. Before ticking the item, move its two unfinished parts to their own unticked entry: wording for the "updating" mark (DF F72), needed by slice 12, and trimming the leftover delete-undo mentions.
   4. Record any Open Questions the owner has already answered. Unanswered ones do not hold up this PR.
@@ -388,7 +389,7 @@ This is separate because ADR-0005 requires its boundary proof to pass before mor
 - **Requirements:** R4–R9, R11, R15–R17.
 - **Dependencies:** U6, U8.
 - **Files:** `core/spectro-catalog/src/session.rs`, `core/spectro-engine/src/capture.rs`, `core/spectro-engine/src/preflight.rs`, `core/spectro-engine/tests/capture_session.rs`, `core/spectro-ffi/src/`.
-- **Approach:** The state diagram above shows the flow. Bind each reading to the row current at its accepted press. Record the spread and accept every set, as Capture R4.23 allows during development. Follow OQ1 and OQ2's interim behavior.
+- **Approach:** The state diagram above shows the flow. Bind each reading to the row current at its accepted press. Record the spread and accept every set, as Capture R4.23 allows during development. Follow OQ1, OQ2 and OQ7: a sleep notification discards an unfinished sample set and saves nothing.
 - **Test scenarios:**
   - Covers AE2. All four checks run, and authorization reports "not applicable — simulated".
   - Covers AE3. Five presses during a scan give five rejections and one measurement.
@@ -405,7 +406,7 @@ This is separate because ADR-0005 requires its boundary proof to pass before mor
 - **Requirements:** R1, R3–R6, R8, R10, R12–R18.
 - **Dependencies:** U9.
 - **Files:** `apple/SpectroKit/Sources/SpectroUI/Temporary/`, `apple/SpectroKit/Sources/SpectroUI/ColorChip/`, `apple/SpectroKit/Sources/SystemSeams/`, `apple/SpectroKit/Tests/SpectroUITests/`.
-- **Approach:** One window holds the location choice, device picker, start control, current row, sample counter, trigger and list. It also shows the "Resume capture" offer (Capture E25), the finished state, and the refusals for a second copy (DF E10), a newer file (DF E1) and a moved or missing file (OQ8). E25's "End that session" waits for slice 4. Take every label from the PRD copy files. Take colors, type, spacing, chips and marks from the [design system](../design/README.md), and keep its values in one Swift file. Bundle its two typefaces with their license texts. KTD11 governs the chip. Keep the temporary layout in its own folder so slice 2 can delete it; the chip and its marks stay.
+- **Approach:** One window holds the location choice, device picker, start control, current row, sample counter, trigger and list. It also shows the "Resume capture" offer (Capture E25), the finished state, and the refusals for a second copy (DF E10), a newer file (DF E1) and a moved or missing file (OQ8), and DF E37 when the first file can't be created. E25's "End that session" waits for slice 4. Take every label from the PRD copy files. Take colors, type, spacing, chips and marks from the [design system](../design/README.md), and keep its values in one Swift file. Bundle its two typefaces with their license texts. KTD11 governs the chip. Keep the temporary layout in its own folder so slice 2 can delete it; the chip and its marks stay.
 - **Test scenarios:**
   - Covers AE5. An outside-sRGB color shows its mark, and an empty row shows no color.
   - The cannot-show mark follows the display's gamut, using a test display.
@@ -454,7 +455,7 @@ No unit needs an instrument. CI never downloads the vendor SDK.
 - Every acceptance example passes in CI, and the owner has done the U11 walkthrough.
 - The five boundary tests in U5 pass through the real Swift bindings.
 - Each "partly" row still lists its remainder in the slice that will finish it. No PRD row is marked complete early.
-- No interim answer to an Open Question remains unlabeled in code.
+- Slice 1's temporary wording for a refused save or a moved file (OQ8) is labeled as temporary in code.
 - Abandoned experiments, unused crates and dead code are removed.
 - `README.md`, `AGENTS.md` and `CONTRIBUTING.md` describe the code that exists.
 
@@ -475,16 +476,16 @@ No unit needs an instrument. CI never downloads the vendor SDK.
 
 ## Open Questions
 
-None of these blocks slice 1. Each answer becomes a PRD amendment when it arrives, and no later than the slice that builds the final version of that behavior.
+The owner approved the eight product defaults on 2026-12-29. They now live in the specs, and slice 1 follows them.
 
-- OQ1. **What should a press do while a completed row is being saved?** The specs cover a press during a scan, not during a save. Interim: reject it with the same sound, and measure nothing.
-- OQ2. **Should quitting wait for a save in progress?** The specs make quitting wait for larger writes but do not mention this one. Interim: finish the save, then quit.
-- OQ3. **When must a file made by an early build keep opening in later versions?** Proposed: from gate G1. Files before it hold sample data and can be thrown away.
-- OQ4. **What does the user see when the file cannot be created at first launch?** No spec has wording for it. Interim: a plain message, and the location choice again.
-- OQ5. **What does the app say when a session is started with no device chosen?** Interim: the start button is disabled, with the reason beside it.
-- OQ6. **Which sRGB and HSL numbers are stored for a color outside sRGB?** The specs do not say. Interim: store unclamped sRGB, and derive HSL from the clipped color. Slice 1 shows neither. Needed before G1.
-- OQ7. **What happens if the Mac sleeps during a session?** Capture R3.4 (P0) calls it a halt, but the halt itself is Device R5.19 (P1). Interim: an unfinished sample set is discarded and nothing is saved. Needed before slice 4.
-- OQ8. **What does the app say when its open file is moved, renamed or goes missing?** No spec has wording for it. Interim: say the last change was not saved and where the file was expected, stop scanning, create nothing, and ask the user to put the file back and reopen the app.
+- OQ1. A press while a completed row is saving is rejected with the same sound: Capture R4.3.
+- OQ2. Quitting waits for a scan's save under way: Data Foundation R1.11.
+- OQ3. Files from gate G1 on keep opening in every later version: Data Foundation R5.7.
+- OQ4. A first file that can't be created shows Data Foundation E37 and asks again: R1.8.
+- OQ5. With no device chosen, the start control is disabled with Device E35 beside it, "Resume capture" included: Device R4.2.
+- OQ6. Outside sRGB, unclamped sRGB is stored and HSL comes from the clipped color: Data Foundation R3.1. Slice 1 shows neither.
+- OQ7. Sleep mid-session drops an unfinished sample set, as Capture R3.4 and Device R5.15 already say. The halt screens wait for slice 6.
+- OQ8. The specs already cover a moved or missing file: Capture E26, and Device E28 when a reading is held. Slice 1 has no "Find the file" or held reading, so it stops the session, creates nothing, and says in temporary wording that the last change was not saved and that the user should put the file back and reopen the app. The same temporary treatment covers every other refused scan save, and never claims the reading is kept.
 
 ---
 

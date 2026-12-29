@@ -709,19 +709,29 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 ### F78 — Samples-per-row never changes mid-session (2026-12-29)
 
-**Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+**Authority:** owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review closed 2026-12-29.
 
 **Decision:** R1.3's count changes only between sessions, so one session never mixes set sizes. Closes OQ 9.
+
+**Clarified 2026-12-29 ([the 2026-12-29 review](../../agent-reviews/2026-12-29-owner-decisions-peer-review.md)):** paused and halted sessions count as mid-session, an interrupted one does not, and the disabled control says why. The sentence it shows is Claude's.
 
 **Carried by:** R1.3, OQ 9, Traceability.
 
 ### F79 — The on-screen trigger is labelled "Scan" (2026-12-29)
 
-**Authority:** owner decision, 2026-12-29 ("yes to both", to: is "Scan" the right name for the button that takes a reading). Peer review pending.
+**Authority:** owner decision, 2026-12-29 ("yes to both", to: is "Scan" the right name for the button that takes a reading). Peer review closed 2026-12-29.
 
 **Decision:** The on-screen trigger reads "Scan". It pairs with "Scan again", which the failure states already use.
 
 **Carried by:** R4.1, §12's Labels paragraph, Traceability.
+
+### F80 — A press while a row is saving is rejected (2026-12-29)
+
+**Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+
+**Decision:** A trigger press while a completed set is being saved is rejected with the same cue as a press during a scan, and measures nothing.
+
+**Carried by:** R4.3, UJ1-c3.
 
 ## Fence → row map
 
@@ -754,6 +764,7 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F77** Nix Toolkit import mirror — R1.10, M8, §12's Placeholders paragraph, Inventory import obligation line, Traceability.
 - **F78** no mid-session sample-count change — R1.3, OQ 9, Traceability.
 - **F79** the on-screen trigger's label — R4.1, §12's Labels paragraph, Traceability.
+- **F80** a press while a row is saving — R4.3.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings
