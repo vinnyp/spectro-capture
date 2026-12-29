@@ -39,7 +39,7 @@ apple/
   NixDevice/              Swift package: the only code that imports the vendor SDK
   SpectroCapture.xcodeproj    two thin app targets
     SpectroCapture            the shipped app: composition root, resources, entitlements
-    SpectroCaptureTestHost    never shipped: the same app with controllable services, for UI tests
+    SpectroCaptureTestHost    never shipped: the same app with controllable services and the test-controls core, for UI tests
 ```
 
 A new crate or target needs a dependency its neighbors must not have, or a boundary the compiler should enforce. There is no `Core`, `Common` or `Shared` module: names say what a module owns.
@@ -106,11 +106,11 @@ Facts the Rust rules need, such as free space and reachability, are passed into 
 |---|---|---|
 | Bluetooth permission, free disk space, credential store, audio output, network reachability, file permission, displays and their gamuts, activity assertion | `SystemSeams`, with controllable versions in `SystemSeamsTesting` | Live version ships; controllable version in tests and the test host |
 | Record of sounds and announcements, and of outbound requests the app makes | Recorded by `SystemSeamsTesting` in place of the live service | Tests and the test host |
-| Named screen states, and the device picker and panel actions (Device R6.29) | View state in `SpectroUI`, read and invoked directly by in-process tests | Tests only |
+| Named screen states, and the device picker and panel actions (Device R6.29) | View state in `SpectroUI`, read and invoked directly by in-process tests | Tests and the test host |
 | Demo Device and the behavior it ships with | `spectro-device-sim` | Every build |
-| Demo Device fault and state injection, and the test-only instrument that reads as live (Device R6.9–R6.30) | `spectro-device-sim`, behind the `test-controls` Cargo feature | Tests only |
-| Injected clock, held writes, simple store faults | `spectro-engine` and `spectro-store`, behind `test-controls` | Tests only |
-| Refused syncs, power loss, declared-full disk | `spectro-store-vfs` | Tests only, unless ADR-0003 says otherwise |
+| Demo Device fault and state injection, and the test-only instrument that reads as live (Device R6.9–R6.30) | `spectro-device-sim`, behind the `test-controls` Cargo feature | Tests and the test host |
+| Injected clock, held writes, simple store faults | `spectro-engine` and `spectro-store`, behind `test-controls` | Tests and the test host |
+| Refused syncs, power loss, declared-full disk | `spectro-store-vfs` | Tests and the test host, unless ADR-0003 says otherwise |
 
 - **Two clocks.** Demo pacing and deadlines use the injected clock. Acknowledgement and cue timings use a second, real clock that a test cannot move (Capture R11.7).
 - **Strict in tests, usable when shipped.** With `test-controls` on, a control that a test uses without configuring fails the test (Device R6.25). The shipped Demo Device has working defaults.
