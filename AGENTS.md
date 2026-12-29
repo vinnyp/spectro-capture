@@ -90,6 +90,7 @@ docs/
   product/data-foundation/   — the Data Foundation PRD and its companions
   product/export/            — the Data Export PRD, split out of Data Foundation
   briefs/                    — research briefs + results (see §2)
+docs/solutions/               — documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (module, tags, problem_type); created with the first one
 docs/decisions/               — ADRs (0001 accepted; the README holds the queue)
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
@@ -119,3 +120,5 @@ Where source code lands, and how it's modularized, is not yet decided beyond the
 
 - **Claude Code**: `CLAUDE.md` at the repo root imports this file (`@AGENTS.md`) — it is not a separate set of rules. The Compound Engineering artifact root is `docs/` (`.compound-engineering/config.yaml`). `.claude/settings.local.json`, if present, is untracked local config — don't assume its contents apply to other agents or other machines.
 - **Codex / agy**: read this file natively; no import step needed.
+- After a solved, verified problem, automatically invoke the `ce-compound` skill with `mode:non-interactive` at the completion checkpoint when the work corrected a wrong belief about how something behaves: an approach that failed, a review finding that exposed a real defect, or an assumption, document, or first diagnosis that turned out wrong. A naming, style, or preference change does not count. Work that went as first planned does not need it. Do not judge whether the lesson deserves a document: `ce-compound` decides whether it qualifies and what holds it (a test, a lint rule, a coding standard, or a learning), and writes nothing when nothing qualifies. Capture at the checkpoint so what it writes can ship in the PR that produced it, and only where the repository treats captured learnings as tracked, committed knowledge.
+- Write every report, summary, or handoff to the user through the `ce-noslop` skill. This applies when you are the top-level agent writing to the user, not when you are a subagent reporting to its caller. Do not apply it to code, config, verbatim quotes, or text the user asked to post as written.
