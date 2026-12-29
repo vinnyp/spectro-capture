@@ -308,11 +308,21 @@ Owner decisions on this PRD. A fence is settled: reviewers do not re-litigate it
 
 ### F34 — A save blocked by another app has its own halt (2026-12-29)
 
-**Authority:** the Data Foundation PRD's [F73](../data-foundation/prd-data-foundation-fences.md) — owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+**Authority:** the Data Foundation PRD's [F73](../data-foundation/prd-data-foundation-fences.md) — owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review closed 2026-12-29.
 
 **Decision:** R5.10 tells a file locked by another app apart from an unexpected save failure. E34 keeps the reading and offers "Try saving again".
 
-**Carried by:** R5.10, E34, UJ5-d-locked.
+**Carried by:** R5.1, R5.10, R5.11, R5.18, R6.13, E34, UJ5-d-locked, UJ5-d-locked-brief, UJ5-d-locked-end, UJ5-d-locked-end2; Capture R3.4 and its Device PRD §5 obligation line.
+
+**Clarified 2026-12-29 ([the 2026-12-29 review](../../agent-reviews/2026-12-29-owner-decisions-peer-review.md)):** the halt shows only after the retry window; a further refusal keeps the reading; and End or Quit is never blocked by the lock, the next launch offering to resume instead. That last rule is Claude's proposal for the owner.
+
+### F35 — Starting with no device chosen (2026-12-29)
+
+**Authority:** owner decision, 2026-12-29 ("yes", to the eight defaults put to them for cases the specs did not cover). Peer review closed 2026-12-29.
+
+**Decision:** No session starts or resumes until a device is chosen; the controls are disabled with the reason beside them. E35's wording is Claude's.
+
+**Carried by:** R4.2, E35, UJ5-d-nodevice.
 
 ## Fence → row map
 
@@ -330,7 +340,7 @@ Where a fence is named in the PRD, for provenance only. A row not listed here ci
 | F8 | the [Legend](prd-device-management.md#legend)'s Priority paragraph, which every row's Pri cell inherits |
 | F9 | Scope: every row in [§1](prd-device-management.md#1-device-pairing)–[§6](prd-device-management.md#6-mock-device-layer), every [copy state](prd-device-management-copy.md#error--state-copy), every [metric](prd-device-management.md#success-metrics), and this document's [Legend](prd-device-management.md#legend) and [Traceability](prd-device-management.md#traceability) |
 
-F10–F34 use their “Carried by” lists above; F1–F9's historical map remains unchanged.
+F10–F35 use their “Carried by” lists above; F1–F9's historical map remains unchanged.
 
 ## Rejected findings
 

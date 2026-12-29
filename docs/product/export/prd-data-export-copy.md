@@ -31,5 +31,6 @@ The contract is [R1.1h–l/s](prd-data-export.md#missing-data-matrix) and [R1.1o
 | E1e | Missing content | List only available wavelength/colour-space categories; omit instrument/measurement-time/archive claims where none exists; the missing-values sentence remains when any values are absent |
 | E1f | Unavailable archive | Count unavailable sample archives on the selected reading rows, excluding unused sample slots and samples that never supplied a payload; qualify archived-reading claims rather than promising complete payloads |
 | E1g | Collision | List every original → emitted name, including literal `import_` names; do not limit the notice to original names starting with `sc_` |
+| E1h | Colours still updating | Add “Colours in this collection are still updating. This export has the earlier values. For the new ones, end any open scan session, wait for the update to finish, then export again.” |
 
 Failure actions in E2–E4 are asserted independently of wording.

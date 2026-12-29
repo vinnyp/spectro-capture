@@ -240,6 +240,12 @@ Inherited whole from the [Data Foundation PRD's Phase 0](../data-foundation/prd-
 
 **Clarified 2026-09-27 ([the PR #22 review](https://github.com/vinnyp/spectro-capture/pull/22#discussion_r4116885730); [round 9](../../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-9--pr-22-review-2026-09-27); editorial within this fence):** R1.2's `sc_simulated` and `sc_imported` sentences are merged into one, so the row stays at two sentences with every clause carried over.
 
+### F36 — An export taken during a recalculation says so (2026-12-29)
+
+**Authority:** the Data Foundation PRD's [F72](../data-foundation/prd-data-foundation-fences.md), whose mark on exports had no form. The form is Claude's proposal for the owner. Peer review closed 2026-12-29.
+
+**Decision:** The export goes ahead with the earlier values under their own stamps. E1h says so before writing. No column is added, so the export format is unchanged.
+
 ## Split-origin map
 
 **Where these rows came from.** Every row, state, metric, question and journey below moved out of the [Data Foundation PRD](../data-foundation/prd-data-foundation.md) on 2026-09-09 under that document's fence F30, transcribed here as [F1](prd-data-export-fences.md#f1--data-export-is-the-csv-contract-split-out-of-data-foundation-2026-09-09). No rule changed in the move: only the IDs, the citations, and which section a row sits in. The left-hand IDs are retired there and never reused ([its Legend](../data-foundation/prd-data-foundation.md#legend)).
@@ -314,6 +320,7 @@ A row "carries" a fence when the fence's decision is what the row now states; th
 | F33 | R1.1, R4.3; EJ1; the Collection Mode inbound and outbound lines |
 | F34 | R4.3; EJ1 |
 | F35 | R1.1, R1.1h, R1.1i, R1.1p, R1.1s, R1.1t, R1.2, R4.2, OQ 3, OQ 4; E1; EJ1; the out-of-scope line and the Inventory Import and Device Management inbound lines |
+| F36 | R1.1u; E1h |
 
 ## Rejected findings
 
