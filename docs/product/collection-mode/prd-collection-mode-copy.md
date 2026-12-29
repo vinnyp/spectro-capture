@@ -140,7 +140,7 @@ read-only file states; and the Data Export PRD's E1.
 
 ### E10 — Deleted, undo available
 
-E10 does not render until R1.7 is built, which OQ 10 holds back (F57); it carries no phase mark of its own. When the deleted collection held no swatch, the "collection" variant renders ⟨collection⟩ is deleted. as its first sentence, in place of the one the zero rule leaves out (F181).
+E10 does not render in v1: R1.7 is deferred (F224); it carries no phase mark of its own. When the deleted collection held no swatch, the "collection" variant renders ⟨collection⟩ is deleted. as its first sentence, in place of the one the zero rule leaves out (F181).
 
 - Status: aligned
 - Phase: none

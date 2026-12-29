@@ -1949,6 +1949,12 @@ Fences F219 and F220 were decided by the owner on 2026-09-26, over the PR #21 fo
 
 **Closed 2026-09-26 ([the Nix Toolkit import review's round 8](../../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-8--confirmation-2026-09-26)):** For F221–F223, peer review closed 2026-09-26 after eight rounds, every amendment row aligned by all nine lenses; re-locked on merge.
 
+### F224 — Undo of a delete is deferred past v1 (2026-12-29)
+
+- **Authority:** the Data Foundation PRD's [F71](../data-foundation/prd-data-foundation-fences.md) — owner decision, 2026-12-29 ("yes i agree with your four recommendations"). Peer review pending.
+- **Decision:** R1.7 is deferred and E10 does not render in v1, taking the release decision F57 left open. "Undo change" on a bulk edit is unaffected. Any other row or journey that names undo of a delete applies only if R1.7 is scoped again.
+- **Carried by:** R1.7, OQ 10, E10, the Build-dependencies row for undo of a delete.
+
 ## Fence → row map
 
 Each line of this map names the IDs one fence governs, by the **Carried by** grammar above — or
@@ -2178,6 +2184,7 @@ than deciding a WHAT.
 - **F221** — R2.4, R2.4j, R2.7, R4.2d, R5.2b, R5.2e, R8.9, the Mark labels table, the copy file's R4.2d imported, R5.2b and R5.2e lines, UJ2.1-k, UJ2.1-r, UJ2.1-s, UJ2.1-t, UJ9.6-a, E12, R2.8, M2, the Build-dependencies row for the imported rows, and the Inventory Import obligation line for the import PRD's R6.5
 - **F222** — governs no rows
 - **F223** — governs no rows
+- **F224** — R1.7, OQ 10, E10, the Build-dependencies row for undo of a delete
 
 ## Rejected findings
 

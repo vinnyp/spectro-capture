@@ -53,7 +53,7 @@ Document amendments still open. Each waits for the next editing pass over the PR
 - [ ] **DF** — a wipe that is due while E34 (permission lost) or E15 (no room) is up has no stated outcome; settle whether restoring access or freeing room runs it (Collection Mode F211, DF F60, its round-11 database and privacy reviews' DB MINOR-7 and PRIV11-9; added in PR #21). Where a full volume stops the clearing, the journal-or-log copy, with or without E15 up, is settled by Collection Mode F218 / DF F62 (D72), and a main-file wipe it refuses by Collection Mode F219 / DF F63 (D73) (a round-22 product-marketing Nit): the log copy stays, E35 staying up if it was, until room returns, then clears within 5 s of room returning while the file is open and no read uses the log (DJ3 (i), (j); (g) is a full volume that lets the clearing run; a round-18 privacy Nit); what stays open is a wipe or clearing that falls due while E34 is up.
 - [ ] **DF** — after "Choose the file again" (E34), the copy reads the same whether access was restored or another file was chosen; the user learns which only when "Try again" fails (Collection Mode, its round-11 product-manager review's PM-12; added in PR #21).
 - [ ] **DF** — whether R6.2's item/collection/selection-scale counts treat a quarantined current reading (R5.5b) as current or as earlier; the total is unaffected either way (Collection Mode, its round-11 database review's DB NIT-3; added in PR #21).
-- [ ] **DF** — needs owner: a save refused because another app holds SQLite's write lock has no named state; today it surfaces only as a generic failed save, and Capture R5.2 halts the session in the meantime (Collection Mode, its round-13 architecture review's ARCH13-6). Another app's write also holds the log copy under F215 ("no write runs"), while E35 would still say "reading"; settle this alongside the named state (Collection Mode, its round-14 privacy review's PRIV14-3).
+- [ ] **DF** — E35's wording when another app's *write*, not read, holds the log copy under F215 ("no write runs"): E35 would still say "reading" (Collection Mode, its round-14 privacy review's PRIV14-3). The named state for a save another app's lock refuses is settled by F73, 2026-12-29.
 - [ ] **DF** — a DJ3 sub-run where the app's own Save a copy is read 2, covering F211's own-reads bullet inside the erase check (Collection Mode, its round-13 plan review's R13-m8).
 - [ ] **DF** — R2.3's list of bytes gone "from the moment the write lands" should mirror R6.2a's "a journal or log aside" (Collection Mode, its round-14 database review, a Nit).
 - [ ] **DF** — F61's "(F60)" credit, for "running before the next write starts", belongs to D69 via F215 (Collection Mode, its round-14 architecture review, a Nit).
@@ -149,6 +149,8 @@ Cross-document:
 - [x] **DF** — OQ 2 distinguishes ADR-0003's required SQLite features from ADR-0006's macOS floor; owner ratifies the reader floor after both. — PR #17 agent-build amendment.
 - [ ] **QC & Comparison** — when that PRD is written, a QC ΔE comparison against an imported canonical value works as against any other, the imported mark showing ([Import F79](import/prd-inventory-import-fences.md), owner decision N11 of the [Nix Toolkit import review log](../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-0--owner-adjudication-2026-09-26)).
 
+- [ ] **DF / Device / Capture / Collection Mode** — peer review of the 2026-12-29 owner decisions (DF F71–F73, Device F34, Capture F78, Collection Mode F224), before the first build PR that carries any of their rows. Collection Mode also needs a place and wording for F72's "updating" mark, and its remaining delete-undo mentions trimmed.
+
 ## First build PR
 
 Build-review items and the engineering plan's test matrix.
@@ -183,9 +185,9 @@ Build-review items and the engineering plan's test matrix.
 - [ ] **Import** — choose comparison-data version governance; re-check existing identifiers on table upgrades and verify the R2.3 comparator against the eventual ADR-0006 macOS floor (F57; [decision queue](../decisions/README.md#decision-queue)).
 
 - [ ] **DF** — the generated ROWS_CEILING corpus's determinism contract; M6, M8 and DE R4.1 read from it.
-- [ ] **DF** — the regeneration job's progress record; first settle OQ 17's partial-run presentation and overlapping-request behavior, preserving R3.3a–g.
+- [ ] **DF** — the regeneration job's progress record and its place in R1.11, preserving R3.3a–g and F72's all-at-once switch.
 - [ ] **DF** — the per-invariant salvage rules, including equal record-time conflicts; the general salvage promise is unchanged (PR #17, F36).
-- [ ] **DF** — OQ 18–20: read-only extras and future mid-capture move/re-read policy remain open beyond PR #17’s defined floors (F38/F39); settle P1 undo visibility/identity conflicts before implementation.
+- [ ] **DF** — OQ 18–19: read-only extras and future mid-capture move/re-read policy remain open beyond PR #17's defined floors (F38/F39). Delete undo is out of v1 (F71).
 
 - [ ] **Device** — when ADR-0003 puts saved devices in the file, the device PRD's R1.9/R1.17 writes cite Data Foundation R1.11 (Collection Mode round-5 product-manager and interface reviews; its orchestrator's round-5 ruling; added in PR #21).
 
@@ -246,7 +248,7 @@ Readings the owner takes while dogfooding a build.
 - [ ] **All** — check Nix's written answer on distributing the SDK, building with one's own copy, and publishing results; without it, confirm the release contains no part of the SDK ([ADR-0002](../decisions/0002-v1-instrument-scope.md)).
 Decisions taken when v1 is cut.
 
-- [ ] **Collection Mode / DF** — at v1 release the owner decides delete-undo's fate: if the Data Foundation PRD's OQ 20 is still open, Collection Mode R1.7 and DF R6.3 are marked deferred and v1 ships final deletes behind the counted confirmation and export first — a decision, not a default (Collection Mode F57, F187 and F196, its round-6 plan review's PLAN-8; added in PR #21).
+- [x] **Collection Mode / DF** — delete-undo's fate at v1 release — settled 2026-12-29 by owner decision: out of v1 (DF F71, Collection Mode F224).
 - [ ] **DF** — at v1 release the owner decides what tells the user about full-disk retention — a decision, not a default. The reviews recommend that v1 ship the help-docs full-disk line in any case, since no E35 option covers a clearing a full volume stops, or a main-file wipe it refuses (Collection Mode F219, DF F63), with no outside read ever running, with option (a) or (b) of the E35 copy choice (Data Foundation, next pass) on top; option (c) alone ships no true disclosure (Collection Mode F218, DF F62, its round-18 privacy review's PRIV18-1 and its round-19 product-marketing, product-manager and privacy reviews' PMM19-3, R19-4 and PRIV19-2; added in PR #21).
 
 ## v2 candidates
