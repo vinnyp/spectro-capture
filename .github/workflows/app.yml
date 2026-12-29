@@ -1,0 +1,66 @@
+name: app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build-core shipping
+      - run: xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -configuration Release -derivedDataPath apple/DerivedData/shipping build
+      - run: scripts/check-release-app apple/DerivedData/shipping/Build/Products/Release/SpectroCapture.app
+      - name: Reject the shipping core in the test host
+        run: |
+          if xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -derivedDataPath apple/DerivedData/wrong build > "$RUNNER_TEMP/wrong.log" 2>&1; then
+            cat "$RUNNER_TEMP/wrong.log"
+            exit 1
+          fi
+          grep 'SpectroCaptureTestHost requires scripts/build-core test-controls' "$RUNNER_TEMP/wrong.log"
+
+  ui-tests:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build-core test-controls
+      - run: xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost build-for-testing
+      - run: xcodebuild -xctestrun apple/DerivedData/testhost/Build/Products/*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
+      - name: Reject the test host as a Release app
+        run: |
+          if scripts/check-release-app apple/DerivedData/testhost/Build/Products/Debug/SpectroCaptureTestHost.app > "$RUNNER_TEMP/inspection.log" 2>&1; then exit 1; fi
+          cat "$RUNNER_TEMP/inspection.log"
+          grep -i 'test.controls\|SystemSeamsTesting' "$RUNNER_TEMP/inspection.log"
+      - name: Reject test-controls in the published app
+        run: |
+          if xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -derivedDataPath apple/DerivedData/wrong build > "$RUNNER_TEMP/wrong.log" 2>&1; then exit 1; fi
+          grep 'SpectroCapture requires scripts/build-core shipping' "$RUNNER_TEMP/wrong.log"
+      - name: Package only our UI-test products
+        run: |
+          cd apple/DerivedData/testhost/Build/Products
+          if find Debug/SpectroCaptureTestHost.app Debug/SpectroCaptureUITests-Runner.app -iname '*nix*' | grep -q .; then exit 1; fi
+          tar -czf "$RUNNER_TEMP/ui-tests.tgz" ./*.xctestrun Debug/SpectroCaptureTestHost.app Debug/SpectroCaptureUITests-Runner.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-products
+          path: ${{ runner.temp }}/ui-tests.tgz
+          retention-days: 2
+
+  ui-tests-floor:
+    needs: ui-tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-test-products
+      - run: tar -xzf ui-tests.tgz
+      - run: xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building

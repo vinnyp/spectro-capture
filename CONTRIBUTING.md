@@ -27,6 +27,38 @@ python3 -m unittest discover -s scripts/tests
 
 The toolchain file pins Rust 1.100.0, rustfmt and clippy. Core CI runs on Linux without hardware. Test controls are off by default; `--all-features` enables them.
 
+## Build and run the Mac shell
+
+Use full Xcode 27 on Apple silicon. The deployment target is macOS 15.0. If `xcode-select` points at Command Line Tools, select Xcode for this shell without changing the machine setting:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+scripts/build-core shipping
+open apple/SpectroCapture.xcodeproj
+```
+
+Run the `SpectroCapture` scheme. The placeholder window shows the linked Rust core version. For a command-line Release build and inspection:
+
+```sh
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -configuration Release -derivedDataPath apple/DerivedData/shipping build
+scripts/check-release-app apple/DerivedData/shipping/Build/Products/Release/SpectroCapture.app
+swift build --package-path apple/SpectroKit --explicit-target-dependency-import-check error
+scripts/check-swift-imports
+swift test --package-path apple/SpectroKit
+swift test --package-path apple/SpectroKit --sanitize thread
+```
+
+Build the test host with its own core variant, then run the launch test:
+
+```sh
+scripts/build-core test-controls
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost test
+```
+
+Allow Xcode's UI-test runner to control the Mac when macOS requests permission. Each app target rejects the other core variant. Regenerate `shipping` before returning to the published app. Do not run a Swift build while replacing the generated core. Both variants use local ad hoc signing and contain no vendor SDK. Development builds are unsandboxed pending ADR-0007.
+
+Shell and App CI build on `xcode-27`; the same test products run there and on `macos-15` without rebuilding. Artifacts contain only this project's test products, with short retention.
+
 ## Ground rules
 
 These apply to every contribution, code or otherwise. See [AGENTS.md](AGENTS.md) §4 for the full list; the ones most likely to bite a contributor:
@@ -87,7 +119,7 @@ with `Context`, `Decision`, and `Consequences` sections. A recommendation in a r
 
 ## Code style
 
-Rust uses rustfmt and the workspace lints. CI treats clippy warnings as errors. Swift tooling is deferred to the shell work.
+Rust uses rustfmt and the workspace lints. CI treats clippy warnings as errors. Swift uses Swift 6 strict concurrency. Handwritten `@unchecked Sendable` and imports outside direct target dependencies fail `scripts/check-swift-imports`.
 
 ## Reporting issues
 

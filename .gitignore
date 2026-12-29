@@ -112,3 +112,8 @@ DerivedData/
 
 ### Claude Code (per-user, never committed) ###
 .claude/settings.local.json
+
+# Generated atomically by scripts/build-core; neither bindings nor binaries are source.
+/apple/SpectroKit/Generated
+/apple/SpectroKit/.core-builds/
+/apple/TestProducts/

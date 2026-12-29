@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Build only spectro-ffi, then atomically publish a matching library/bindings pair."""
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in {"shipping", "test-controls"}:
+        sys.exit("usage: scripts/build-core <shipping|test-controls>")
+    variant = sys.argv[1]
+    root = Path(__file__).resolve().parent.parent
+    try:
+        subprocess.run(["xcrun", "--find", "xcodebuild"], check=True, capture_output=True)
+        subprocess.run(["xcodebuild", "-version"], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("Full Xcode is required. Set DEVELOPER_DIR to your Xcode.app/Contents/Developer (or select Xcode yourself).")
+    package = root / "apple/SpectroKit"
+    builds = package / ".core-builds"
+    builds.mkdir(parents=True, exist_ok=True)
+    # Staging and the published pointer share a filesystem; os.replace is atomic.
+    stage = Path(tempfile.mkdtemp(prefix=f"{variant}-", dir=builds))
+    pointer = package / f".Generated-{stage.name}"
+    try:
+        env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="15.0")
+        core = root / "core"
+        features = ["--features", "test-controls"] if variant == "test-controls" else []
+        # No workspace build: Cargo feature unification must not contaminate shipping.
+        run("cargo", "build", "--locked", "-p", "spectro-ffi", "--lib", "--release",
+            "--target", "aarch64-apple-darwin", "--no-default-features", *features, cwd=core, env=env)
+        target = Path(os.environ.get("CARGO_TARGET_DIR", core / "target"))
+        if not target.is_absolute():
+            target = core / target
+        library = target / "aarch64-apple-darwin/release/libspectro_ffi.a"
+        generated = stage / "Swift"
+        generated.mkdir()
+        # The Swift CLI's --module-name names only the C module. The config also
+        # names Swift's imported FFI module; both must agree or canImport silently skips it.
+        run("cargo", "run", "--locked", "-p", "spectro-ffi", "--bin", "spectro-bindgen",
+            "--features", "bindgen", "--", "--swift-sources", "--headers", "--modulemap",
+            "--config", str(core / "spectro-ffi/uniffi.toml"),
+            "--module-name", "SpectroBindingsFFI", "--modulemap-filename", "module.modulemap",
+            str(library), str(generated), cwd=core, env=env)
+        framework = stage / "SpectroFFI.xcframework"
+        slice_dir = framework / "macos-arm64"
+        headers = slice_dir / "Headers"
+        headers.mkdir(parents=True)
+        shutil.copy2(library, slice_dir / library.name)
+        for path in generated.iterdir():
+            if path.suffix != ".swift":
+                shutil.move(str(path), headers / path.name)
+        # Swift's module name is derived from the crate namespace, unlike the C module.
+        swift_files = list(generated.glob("*.swift"))
+        if len(swift_files) != 1:
+            raise RuntimeError("expected exactly one generated Swift source")
+        swift_files[0].rename(generated / "SpectroBindings.swift")
+        with (framework / "Info.plist").open("wb") as file:
+            plistlib.dump({"CFBundlePackageType": "XFWK", "XCFrameworkFormatVersion": "1.0",
+                          "AvailableLibraries": [{"LibraryIdentifier": "macos-arm64",
+                            "LibraryPath": library.name, "HeadersPath": "Headers",
+                            "SupportedArchitectures": ["arm64"], "SupportedPlatform": "macos"}]}, file)
+        support = stage / "TestSupport"
+        support.mkdir()
+        # A source file changes with the library; reading the variant in Package.swift
+        # would leave a cached manifest's compile conditions stale after switching builds.
+        body = "precondition(spectroTestControlsMarker())" if variant == "test-controls" else 'preconditionFailure("Test host requires scripts/build-core test-controls")'
+        (support / "CoreVariant.swift").write_text(
+            "import SpectroCore\n\nenum GeneratedCoreVariant {\n"
+            f"    static func verify() {{ {body} }}\n"
+            "}\n")
+        (stage / "variant").write_text(variant + "\n")
+        pointer.symlink_to(stage.relative_to(package), target_is_directory=True)
+        os.replace(pointer, package / "Generated")
+        print(f"Published {variant} core at {package / 'Generated'}")
+    except BaseException:
+        pointer.unlink(missing_ok=True)
+        shutil.rmtree(stage)
+        raise
+    # Retain prior successful generations: readers may still have their files open.
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1 @@
+../../Generated/TestSupport/CoreVariant.swift

@@ -1,0 +1,4 @@
+#include "Base.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = org.spectrocapture.uitests
+PRODUCT_NAME = SpectroCaptureUITests
+TEST_TARGET_NAME = SpectroCaptureTestHost

@@ -83,7 +83,8 @@ The Rust workspace is in place. Current tree:
 
 ```
 core/                         — Rust workspace, toolchain and crate boundaries (ADR-0005)
-scripts/                      — dependency checks and their Python tests
+apple/                        — Swift 6 package, app/test-host project and xcconfig settings
+scripts/                      — core build, dependency/import/release checks and Python tests
 docs/
   product/vision.md          — product vision, scope, personas, journeys
   product/README.md          — the PRD index
@@ -103,11 +104,15 @@ docs/decisions/               — ADRs (0001, 0002, 0003, 0005 and 0006 accepted
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
 lefthook.yml                   — pre-commit hook config (runs gitleaks)
 .github/workflows/core.yml     — CI: Rust format, dependency checks, lint and tests
+.github/workflows/shell.yml    — CI: bindings, Swift/TSan and minimum-OS tests
+.github/workflows/app.yml      — CI: published app, release inspection and test-host UI tests
 .github/workflows/gitleaks.yml — CI: gitleaks on push/PR
 LICENSE                       — MIT
 ```
 
 Source code lands where [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md) says: the Rust workspace in `core/`, and the Swift packages and Xcode project in `apple/`. Follow its dependency rules. A crate, target or dependency it does not list needs a change to the ADR first. The ADRs product code waited on are accepted. ADR-0004 is still open, because its two prototypes have to be built before it can be decided.
+
+Build the shell on Apple silicon with full Xcode: set `DEVELOPER_DIR` if needed, run `scripts/build-core shipping`, then open `apple/SpectroCapture.xcodeproj` and run the `SpectroCapture` scheme. Use `scripts/build-core test-controls` before building the test-host scheme. Generated bindings and the local XCFramework are ignored. See CONTRIBUTING.md for commands.
 
 ## 8. Vocabulary
 

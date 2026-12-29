@@ -10,8 +10,10 @@ workspace = true
 
 [dependencies]
 spectro-device = { path = "../spectro-device" }
-spectro-color = { path = "../spectro-color" }
 
 [features]
 default = []
 test-controls = []
+
+[dev-dependencies]
+spectro-device = { path = "../spectro-device", features = ["conformance"] }

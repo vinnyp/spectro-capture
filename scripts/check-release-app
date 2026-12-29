@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Inspect an existing Release app; never build or repair the artifact being checked."""
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+
+BLUETOOTH = "SpectroCapture uses Bluetooth to connect to your color instrument."
+FORBIDDEN = re.compile(r"test.?controls|SystemSeamsTesting|\b_?Nix\w*|nix[_-]?(?:sensor|sdk)|sample[_ ]?list", re.I)
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
+
+
+def check(app):
+    errors = []
+    with (app / "Contents/Info.plist").open("rb") as file:
+        info = plistlib.load(file)
+    if info.get("CFBundleIdentifier") != "org.spectrocapture.app":
+        errors.append("expected published SpectroCapture bundle identifier")
+    if info.get("NSBluetoothAlwaysUsageDescription") != BLUETOOTH:
+        errors.append("missing or incorrect Bluetooth usage description")
+    if info.get("LSMinimumSystemVersion") != "15.0":
+        errors.append("minimum macOS must be 15.0")
+    executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
+    if not executable.is_file():
+        errors.append("missing app executable")
+    machos = []
+    for path in app.rglob("*"):
+        if FORBIDDEN.search(path.name):
+            errors.append(f"forbidden app content: {path.relative_to(app)}")
+        if not path.is_file():
+            continue
+        with path.open("rb") as file:
+            magic = file.read(4)
+        if magic not in {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca', b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce'}:
+            continue
+        machos.append(path)
+        if output("xcrun", "lipo", "-archs", str(path)).strip() != "arm64":
+            errors.append(f"non-arm64 slice: {path}")
+        commands = output("xcrun", "otool", "-l", str(path))
+        minima = re.findall(r"\bminos\s+(\S+)", commands)
+        minima += re.findall(r"LC_VERSION_MIN_MACOSX\s+cmdsize\s+\d+\s+version\s+(\S+)", commands)
+        if not minima or any(m != "15.0" for m in minima):
+            errors.append(f"wrong Mach-O deployment target: {path}: {minima}")
+        # Inspect local and exported symbols, linked libraries and string literals. A stripped
+        # release can still reveal an accidentally linked test module or vendor framework.
+        evidence = output("xcrun", "nm", "-a", str(path)) + output("xcrun", "otool", "-L", str(path)) + output("strings", "-a", str(path))
+        for match in sorted(set(FORBIDDEN.findall(evidence))):
+            errors.append(f"forbidden symbol or string in {path.name}: {match}")
+    if executable not in machos:
+        errors.append("app executable is not Mach-O")
+    return errors
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: scripts/check-release-app <Release/SpectroCapture.app>")
+    try:
+        errors = check(Path(sys.argv[1]))
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Release inspection could not run: {error}")
+    if errors:
+        sys.exit("\n".join(errors))
+    print("Release app: arm64, macOS 15.0, Bluetooth description present; no test controls or vendor SDK.")
+
+
+if __name__ == "__main__":
+    main()
