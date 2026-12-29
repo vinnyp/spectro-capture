@@ -17,6 +17,7 @@ Source of truth, in this order:
   - macOS SwiftUI app architecture — the chassis: module boundaries, state ownership, concurrency, testability without hardware
   - the hardware spike — `hardware-spike-brief.md`, the questions a person with an instrument answers for the five locked PRDs; its results file lands beside it
 - `docs/decisions/` — Architectural Decision Records: the accepted ADRs and the decision queue in its README. It is the only place a recommendation becomes a decision.
+- [`docs/design/`](docs/design/README.md) — the approved design system: colors, type, components and marks. Read it before building or changing any screen. The PRDs still own behavior and wording.
 - [`docs/product/post-lock.md`](docs/product/post-lock.md) — the post-lock list: the follow-on work every locked PRD recorded at lock, grouped by the trigger that acts on it (the spike, a pass over a locked PRD, the first build PR, ADR-0003, documentation). Check it before starting any of those; tick an item in the same PR that closes it; a new PRD's lock appends here, not to its review log.
 
 **If it isn't in an ADR, it is not decided.** A research brief can recommend an approach with strong evidence behind it; that is still a recommendation, not a commitment, until someone writes the ADR. Do not treat brief language ("recommended," "best practice," "the evidence favors") as settled architecture.
@@ -92,6 +93,8 @@ docs/
   product/export/            — the Data Export PRD, split out of Data Foundation
   product/collection-mode/   — the Collection Mode PRD and its companions
   briefs/                    — research briefs + results (see §2)
+  design/                    — the design system: tokens, marks, fonts, component rules (see §2)
+  plans/                     — the engineering plan: the first slice and the build order to v1
 docs/solutions/               — documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (module, tags, problem_type); created with the first one
 docs/decisions/               — ADRs (0001, 0002, 0003, 0005 and 0006 accepted; the README holds the queue)
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root

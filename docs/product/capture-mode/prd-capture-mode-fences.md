@@ -715,6 +715,14 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 **Carried by:** R1.3, OQ 9, Traceability.
 
+### F79 — The on-screen trigger is labelled "Scan" (2026-12-29)
+
+**Authority:** owner decision, 2026-12-29 ("yes to both", to: is "Scan" the right name for the button that takes a reading). Peer review pending.
+
+**Decision:** The on-screen trigger reads "Scan". It pairs with "Scan again", which the failure states already use.
+
+**Carried by:** R4.1, §12's Labels paragraph, Traceability.
+
 ## Fence → row map
 
 Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Where a row names a fence it is for provenance only and no row re-argues one; this map is the link. Letters `R8.1a`–`R8.1k` are the rows of the state-by-exit table in that document's [§8](prd-capture-mode.md#8-deferred-row-review-and-corrections), in the order they appear.
@@ -745,6 +753,7 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F76** Collection Mode round-6 mirror — R9.9, Collection Mode obligation line, Traceability.
 - **F77** Nix Toolkit import mirror — R1.10, M8, §12's Placeholders paragraph, Inventory import obligation line, Traceability.
 - **F78** no mid-session sample-count change — R1.3, OQ 9, Traceability.
+- **F79** the on-screen trigger's label — R4.1, §12's Labels paragraph, Traceability.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings
