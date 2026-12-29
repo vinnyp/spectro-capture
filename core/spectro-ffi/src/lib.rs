@@ -1,5 +1,7 @@
 //! The foreign interface and device adapter.
 
+mod boundary;
+
 uniffi::setup_scaffolding!();
 
 /// Identifies the core actually linked into the shell, rather than the app bundle.
@@ -23,5 +25,3 @@ mod tests {
         assert_eq!(env!("MACOSX_DEPLOYMENT_TARGET"), "15.0");
     }
 }
-
-mod boundary;

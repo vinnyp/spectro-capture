@@ -29,7 +29,6 @@ pub enum Rejection {
     NotConnected,
     SessionAlreadyStarted,
     ConnectionInProgress,
-    SessionDeviceMismatch,
     ExplicitSwitchRequired,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +87,7 @@ pub enum EngineEvent {
 pub enum ConnectionFailure {
     Device(DeviceError),
     DeviceCallLimit,
+    SessionDeviceMismatch,
 }
 pub trait EngineSink: Send + Sync {
     fn on_event(&self, event: EngineEvent);
@@ -276,18 +276,14 @@ impl Worker {
                             break;
                         }
                     };
-                    if reply
-                        .send(Message::CallFinished(
-                            generation,
-                            c,
-                            o,
-                            cancellation,
-                            result,
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
+                    // Drain already queued cleanup even after shutdown drops the reply receiver.
+                    let _ = reply.send(Message::CallFinished(
+                        generation,
+                        c,
+                        o,
+                        cancellation,
+                        result,
+                    ));
                 }
             })
             .expect("could not start device call worker");
@@ -307,13 +303,18 @@ impl Worker {
 struct Connection {
     id: ConnectionId,
     operation: OperationId,
-    device: DeviceId,
     state: Option<DeviceState>,
 }
 struct Session {
-    device: DeviceId,
     identity: DeviceIdentity,
     halted: bool,
+}
+struct PendingConnect {
+    token: ConnectionId,
+    device: DeviceId,
+    old: Option<ConnectionId>,
+    disconnect: bool,
+    failed_cancel: bool,
 }
 struct Loop {
     device: Arc<dyn SpectroDevice>,
@@ -327,7 +328,8 @@ struct Loop {
     connection: Option<Connection>,
     session: Option<Session>,
     scan: Option<OperationId>,
-    takeover: Option<(ConnectionId, DeviceId)>,
+    takeover: Option<PendingConnect>,
+    releasing: Option<ConnectionId>,
 }
 impl Loop {
     fn new(
@@ -349,6 +351,7 @@ impl Loop {
             session: None,
             scan: None,
             takeover: None,
+            releasing: None,
         }
     }
     fn id(&mut self) -> u64 {
@@ -389,8 +392,7 @@ impl Loop {
         true
     }
     fn begin_connect(&mut self, device: DeviceId) {
-        let fresh = self.worker.as_ref().is_some_and(|w| w.pending > 0);
-        if !self.worker(fresh) {
+        if !self.worker(false) {
             self.emit(EngineEvent::ConnectionFailed {
                 error: ConnectionFailure::DeviceCallLimit,
             });
@@ -401,7 +403,6 @@ impl Loop {
         self.connection = Some(Connection {
             id: c,
             operation: o,
-            device: device.clone(),
             state: None,
         });
         self.worker
@@ -413,11 +414,62 @@ impl Loop {
             operation: o,
         });
     }
-    fn connect(&mut self, device: DeviceId, initiator: Initiator) {
-        if let Some(session) = &self.session
-            && session.device != device
+    fn schedule_connect(&mut self, device: DeviceId, old: Option<ConnectionId>, disconnect: bool) {
+        let token = ConnectionId(self.id());
+        self.takeover = Some(PendingConnect {
+            token,
+            device,
+            old,
+            disconnect,
+            failed_cancel: false,
+        });
+        let tx = self.tx.clone();
+        self.clock.schedule(
+            CONNECT_TAKEOVER_DEADLINE,
+            Box::new(move || {
+                let _ = tx.send(Message::Takeover(token));
+            }),
+        );
+    }
+    fn finish_connect(&mut self, deadline: bool) {
+        let Some(pending) = &self.takeover else {
+            return;
+        };
+        let busy = self.worker.as_ref().is_some_and(|w| w.pending > 0);
+        if !deadline && (busy || pending.failed_cancel) {
+            return;
+        }
+        let pending = self.takeover.take().unwrap();
+        // Only the deadline may abandon a stuck call. Cleanup and connect share its successor.
+        if !self.worker(deadline && busy) {
+            self.emit(EngineEvent::ConnectionFailed {
+                error: ConnectionFailure::DeviceCallLimit,
+            });
+            return;
+        }
+        if (pending.disconnect || deadline)
+            && let Some(c) = pending.old
         {
-            self.reject(Rejection::SessionDeviceMismatch);
+            self.release_connection(c);
+        }
+        self.begin_connect(pending.device);
+    }
+    fn release_connection(&mut self, c: ConnectionId) {
+        let o = OperationId(self.id());
+        self.releasing = Some(c);
+        if let Some(w) = &mut self.worker {
+            w.call(c, o, Call::Disconnect);
+        }
+    }
+    fn connect(&mut self, device: DeviceId, initiator: Initiator) {
+        if let Some(pending) = &mut self.takeover {
+            if initiator == Initiator::Background {
+                self.reject(Rejection::ConnectionInProgress);
+                return;
+            }
+            pending.device = device;
+            let token = pending.old.unwrap_or(pending.token);
+            self.emit(EngineEvent::ConnectSuperseded { connection: token });
             return;
         }
         if let Some(connection) = &self.connection {
@@ -431,29 +483,12 @@ impl Loop {
             }
             let c = connection.id;
             let o = connection.operation;
-            self.takeover = Some((c, device));
-            // The old operation becomes stale now, before any cancellation callback.
             self.connection = None;
-            if let Some(w) = &mut self.worker {
-                w.call(c, o, Call::Cancel);
-            }
-            let tx = self.tx.clone();
-            self.clock.schedule(
-                CONNECT_TAKEOVER_DEADLINE,
-                Box::new(move || {
-                    let _ = tx.send(Message::Takeover(c));
-                }),
-            );
+            self.schedule_connect(device, Some(c), true);
+            self.worker.as_mut().unwrap().call(c, o, Call::Cancel);
             self.emit(EngineEvent::ConnectSuperseded { connection: c });
-        } else if let Some((token, _)) = &self.takeover {
-            if initiator == Initiator::Background {
-                self.reject(Rejection::ConnectionInProgress);
-                return;
-            }
-            // Keep the original short deadline; a second user action replaces only the target.
-            let token = *token;
-            self.takeover = Some((token, device));
-            self.emit(EngineEvent::ConnectSuperseded { connection: token });
+        } else if self.worker.as_ref().is_some_and(|w| w.pending > 0) {
+            self.schedule_connect(device, self.releasing, false);
         } else {
             self.begin_connect(device);
         }
@@ -491,11 +526,12 @@ impl Loop {
                 if self
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.identity != state.identity)
+                    .is_some_and(|s| !s.identity.same_device(&state.identity))
                 {
                     self.connection = None;
+                    self.release_connection(event.connection_id);
                     self.emit(EngineEvent::ConnectionFailed {
-                        error: ConnectionFailure::Device(DeviceError::ConnectionFailed),
+                        error: ConnectionFailure::SessionDeviceMismatch,
                     });
                     return;
                 }
@@ -515,7 +551,7 @@ impl Loop {
                 if self
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.identity == value.identity && !s.halted)
+                    .is_some_and(|s| s.identity.same_device(&value.identity) && !s.halted)
                 {
                     self.emit(EngineEvent::Measurement {
                         connection: event.connection_id,
@@ -544,13 +580,15 @@ impl Loop {
             match message {
                 Message::Connect(d, i) => self.connect(d, i),
                 Message::Disconnect => {
-                    self.takeover = None;
+                    if let Some(pending) = self.takeover.take()
+                        && pending.disconnect
+                        && let Some(c) = pending.old
+                    {
+                        self.release_connection(c);
+                    }
                     self.halt(HaltCause::Disconnected);
                     if let Some(c) = self.connection.take() {
-                        let o = OperationId(self.id());
-                        if let Some(w) = &mut self.worker {
-                            w.call(c.id, o, Call::Disconnect);
-                        }
+                        self.release_connection(c.id);
                     }
                     self.emit(EngineEvent::Disconnected);
                 }
@@ -561,7 +599,6 @@ impl Loop {
                         if let Some(state) = &c.state {
                             let identity = state.identity.clone();
                             self.session = Some(Session {
-                                device: c.device.clone(),
                                 identity: identity.clone(),
                                 halted: false,
                             });
@@ -623,16 +660,12 @@ impl Loop {
                 Message::Liveness(c, o) => {
                     if self.connection.as_ref().is_some_and(|s| s.id == c) && self.scan == Some(o) {
                         self.halt(HaltCause::DeviceNotResponding);
+                        self.worker.as_mut().unwrap().call(c, o, Call::Cancel);
                     }
                 }
                 Message::Takeover(c) => {
-                    if self.takeover.as_ref().is_some_and(|(token, _)| *token == c) {
-                        let (_, d) = self.takeover.take().unwrap();
-                        let o = OperationId(self.id());
-                        if let Some(w) = &mut self.worker {
-                            w.call(c, o, Call::Disconnect);
-                        }
-                        self.begin_connect(d);
+                    if self.takeover.as_ref().is_some_and(|p| p.token == c) {
+                        self.finish_connect(true);
                     }
                 }
                 Message::CallFinished(g, c, o, cancellation, result) => {
@@ -648,20 +681,24 @@ impl Loop {
                             kind: EventKind::Failed(error),
                         });
                     }
-                    // A successful cancellation permits takeover before the deadline.
                     if cancellation
-                        && result.is_ok()
-                        && self
-                            .worker
-                            .as_ref()
-                            .is_some_and(|w| w.generation == g && w.pending == 0)
-                        && self.takeover.is_some()
+                        && result.is_err()
+                        && let Some(pending) = &mut self.takeover
+                        && pending.old == Some(c)
                     {
-                        let (_, d) = self.takeover.take().unwrap();
-                        self.begin_connect(d);
+                        pending.failed_cancel = true;
                     }
+                    self.finish_connect(false);
                 }
                 Message::Shutdown => {
+                    if let Some(c) = self.connection.take() {
+                        self.release_connection(c.id);
+                    } else if let Some(pending) = self.takeover.take()
+                        && pending.disconnect
+                        && let Some(c) = pending.old
+                    {
+                        self.release_connection(c);
+                    }
                     self.emit(EngineEvent::Shutdown);
                     return true;
                 }

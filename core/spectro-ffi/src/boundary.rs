@@ -351,7 +351,6 @@ pub enum Rejection {
     NotConnected,
     SessionAlreadyStarted,
     ConnectionInProgress,
-    SessionDeviceMismatch,
     ExplicitSwitchRequired,
 }
 impl From<e::Rejection> for Rejection {
@@ -363,7 +362,6 @@ impl From<e::Rejection> for Rejection {
             e::Rejection::NotConnected => Self::NotConnected,
             e::Rejection::SessionAlreadyStarted => Self::SessionAlreadyStarted,
             e::Rejection::ConnectionInProgress => Self::ConnectionInProgress,
-            e::Rejection::SessionDeviceMismatch => Self::SessionDeviceMismatch,
             e::Rejection::ExplicitSwitchRequired => Self::ExplicitSwitchRequired,
         }
     }
@@ -376,6 +374,7 @@ pub enum HaltCause {
 }
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum ConnectionFailure {
+    SessionDeviceMismatch,
     Device { error: DeviceError },
     DeviceCallLimit,
 }
@@ -446,6 +445,9 @@ impl From<e::EngineEvent> for EngineEvent {
                 error: match error {
                     e::ConnectionFailure::Device(e) => {
                         ConnectionFailure::Device { error: e.into() }
+                    }
+                    e::ConnectionFailure::SessionDeviceMismatch => {
+                        ConnectionFailure::SessionDeviceMismatch
                     }
                     e::ConnectionFailure::DeviceCallLimit => ConnectionFailure::DeviceCallLimit,
                 },

@@ -20,18 +20,26 @@ struct Fake {
     sink: Mutex<Option<Arc<dyn EventSink>>>,
     calls: Mutex<Vec<(ConnectionId, OperationId, &'static str)>>,
     entered: Condvar,
+    threads: Mutex<Vec<std::thread::ThreadId>>,
     targets: Mutex<Vec<DeviceId>>,
     cancel_error: Mutex<Option<DeviceError>>,
     panic_measure: AtomicBool,
     blocked: Mutex<bool>,
+    block_disconnect: AtomicBool,
     release: Condvar,
 }
 impl Fake {
     fn call(&self, c: ConnectionId, o: OperationId, name: &'static str) -> Result<(), DeviceError> {
-        self.calls.lock().unwrap().push((c, o, name));
+        let mut calls = self.calls.lock().unwrap();
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        calls.push((c, o, name));
+        drop(calls);
         self.entered.notify_all();
         let mut blocked = self.blocked.lock().unwrap();
-        while *blocked {
+        while *blocked && (name != "disconnect" || self.block_disconnect.load(Ordering::Acquire)) {
             blocked = self.release.wait(blocked).unwrap();
         }
         Ok(())
@@ -399,10 +407,21 @@ fn session_binding_survives_halt_and_end_releases_it_ids_increase() {
     h.engine
         .connect(DeviceId("different".into()), Initiator::User)
         .unwrap();
+    let EngineEvent::Connecting {
+        connection: probe,
+        operation: probe_op,
+    } = h.next()
+    else {
+        panic!()
+    };
+    let mut wrong = spectro_device_sim::demo_state();
+    wrong.identity.serial = Some("OTHER".into());
+    h.fake
+        .emit(probe, Some(probe_op), EventKind::Connected(wrong));
     assert_eq!(
         h.next(),
-        EngineEvent::CommandRejected {
-            reason: Rejection::SessionDeviceMismatch
+        EngineEvent::ConnectionFailed {
+            error: ConnectionFailure::SessionDeviceMismatch
         }
     );
     h.engine.end_session().unwrap();
@@ -528,7 +547,7 @@ fn reconnect_cannot_substitute_a_different_identity_for_bound_session() {
     assert_eq!(
         h.next(),
         EngineEvent::ConnectionFailed {
-            error: ConnectionFailure::Device(DeviceError::ConnectionFailed)
+            error: ConnectionFailure::SessionDeviceMismatch
         }
     );
     h.engine.trigger().unwrap();
@@ -567,4 +586,304 @@ fn rust_device_call_panic_is_fatal_rather_than_a_silent_worker_exit() {
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
     assert_eq!(h.next(), EngineEvent::Fatal);
     assert_eq!(h.engine.trigger(), Err(EngineError::Fatal));
+}
+
+#[test]
+fn liveness_cancels_the_silent_operation_without_waiting() {
+    let h = Harness::new();
+    let (c, o) = h.scan();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.clock.advance(LIVENESS_TIMEOUT);
+    assert_eq!(
+        h.next(),
+        EngineEvent::Halted {
+            cause: HaltCause::DeviceNotResponding
+        }
+    );
+    assert_eq!(h.fake.wait_call("cancel"), (c, o));
+    h.engine.shutdown().unwrap();
+    assert_eq!(h.next(), EngineEvent::Shutdown);
+}
+
+#[test]
+fn shutdown_releases_the_connected_device_without_waiting() {
+    let h = Harness::new();
+    let c = h.connect();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.engine.shutdown().unwrap();
+    assert_eq!(h.next(), EngineEvent::Shutdown);
+    assert_eq!(h.fake.wait_call("disconnect").0, c);
+}
+
+#[test]
+fn reconnect_waits_for_disconnect_call_to_return() {
+    let h = Harness::new();
+    h.fake.block_disconnect.store(true, Ordering::Release);
+    h.connect();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.engine.disconnect().unwrap();
+    assert_eq!(h.next(), EngineEvent::Disconnected);
+    h.fake.wait_call("disconnect");
+    h.engine
+        .connect(DeviceId("a".into()), Initiator::User)
+        .unwrap();
+    h.engine.trigger().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::NoSession
+        }
+    );
+    assert_eq!(
+        h.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, n)| *n == "connect")
+            .count(),
+        1
+    );
+    h.fake.unblock();
+    assert!(matches!(h.next(), EngineEvent::Connecting { .. }));
+    h.fake.wait_connects(2);
+    assert_eq!(
+        h.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, _, n)| *n)
+            .collect::<Vec<_>>(),
+        ["connect", "disconnect", "connect"]
+    );
+}
+
+#[test]
+fn bound_session_reconnects_over_another_handle_and_firmware() {
+    let h = Harness::new();
+    h.scan();
+    h.engine.disconnect().unwrap();
+    h.next();
+    h.next();
+    h.engine
+        .connect(DeviceId("usb-handle".into()), Initiator::User)
+        .unwrap();
+    let EngineEvent::Connecting {
+        connection,
+        operation,
+    } = h.next()
+    else {
+        panic!("identity must be checked after connecting")
+    };
+    let mut state = spectro_device_sim::demo_state();
+    state.identity.firmware = Some("updated".into());
+    h.fake
+        .emit(connection, Some(operation), EventKind::Connected(state));
+    assert!(matches!(h.next(), EngineEvent::Connected { .. }));
+}
+
+#[test]
+fn wrong_identity_is_released_before_retry() {
+    let h = Harness::new();
+    h.scan();
+    h.engine.disconnect().unwrap();
+    h.next();
+    h.next();
+    h.fake.wait_call("disconnect");
+    h.engine
+        .connect(DeviceId("a".into()), Initiator::User)
+        .unwrap();
+    let EngineEvent::Connecting {
+        connection,
+        operation,
+    } = h.next()
+    else {
+        panic!()
+    };
+    let mut state = spectro_device_sim::demo_state();
+    state.identity.serial = None;
+    h.fake
+        .emit(connection, Some(operation), EventKind::Connected(state));
+    assert!(matches!(h.next(), EngineEvent::ConnectionFailed { .. }));
+    // Waiting for a second disconnect proves the rejected probe was released.
+    let mut calls = h.fake.calls.lock().unwrap();
+    while calls.iter().filter(|(_, _, n)| *n == "disconnect").count() < 2 {
+        let (next, timeout) = h.fake.entered.wait_timeout(calls, GUARD).unwrap();
+        calls = next;
+        assert!(!timeout.timed_out(), "wrong device was retained");
+    }
+    drop(calls);
+    h.engine
+        .connect(DeviceId("a".into()), Initiator::User)
+        .unwrap();
+    let EngineEvent::Connecting {
+        connection,
+        operation,
+    } = h.next()
+    else {
+        panic!()
+    };
+    h.fake.emit(
+        connection,
+        Some(operation),
+        EventKind::Connected(spectro_device_sim::demo_state()),
+    );
+    assert!(matches!(h.next(), EngineEvent::Connected { .. }));
+}
+
+#[test]
+fn demo_disconnect_immediate_reconnect_always_connects() {
+    let clock = Arc::new(ManualClock::default());
+    let (tx, events) = mpsc::channel();
+    let device_clock = clock.clone();
+    let engine = Engine::new(clock.clone(), Arc::new(Events(tx)), move |sink| {
+        Arc::new(spectro_device_sim::DemoDevice::new(sink, device_clock))
+    });
+    for _ in 0..100 {
+        engine
+            .connect(DeviceId("demo".into()), Initiator::User)
+            .unwrap();
+        assert!(matches!(
+            events.recv_timeout(GUARD).unwrap(),
+            EngineEvent::Connecting { .. }
+        ));
+        // Pump scheduled device delivery; the wall-clock bound only guards a broken test.
+        let limit = std::time::Instant::now() + GUARD;
+        loop {
+            clock.advance(Duration::ZERO);
+            if let Ok(event) = events.try_recv() {
+                match event {
+                    EngineEvent::Connected { .. } => break,
+                    EngineEvent::StaleResult { .. } => {}
+                    other => panic!("unexpected reconnect result: {other:?}"),
+                }
+            }
+            assert!(std::time::Instant::now() < limit);
+            std::thread::yield_now();
+        }
+        engine.disconnect().unwrap();
+        assert_eq!(
+            events.recv_timeout(GUARD).unwrap(),
+            EngineEvent::Disconnected
+        );
+    }
+}
+
+#[test]
+fn shutdown_cleanup_runs_after_an_outstanding_call_returns() {
+    let h = Harness::new();
+    let c = h.connect();
+    h.engine.start_session().unwrap();
+    h.next();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.engine.trigger().unwrap();
+    h.next();
+    h.fake.wait_call("measure");
+    h.engine.shutdown().unwrap();
+    assert_eq!(h.next(), EngineEvent::Shutdown);
+    h.fake.unblock();
+    assert_eq!(h.fake.wait_call("disconnect").0, c);
+}
+
+#[test]
+fn disconnect_drops_pending_takeover_but_releases_old_device() {
+    let h = Harness::new();
+    *h.fake.cancel_error.lock().unwrap() = Some(DeviceError::Busy);
+    h.engine
+        .connect(DeviceId("old".into()), Initiator::Background)
+        .unwrap();
+    h.next();
+    h.fake.wait_call("connect");
+    h.engine
+        .connect(DeviceId("new".into()), Initiator::User)
+        .unwrap();
+    h.next();
+    assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
+    h.engine.disconnect().unwrap();
+    assert_eq!(h.next(), EngineEvent::Disconnected);
+    h.fake.wait_call("disconnect");
+    h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
+    h.engine.trigger().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::NoSession
+        }
+    );
+    assert_eq!(h.fake.targets.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn takeover_deadline_serializes_cleanup_before_connect_on_successor() {
+    let h = Harness::new();
+    *h.fake.blocked.lock().unwrap() = true;
+    h.engine
+        .connect(DeviceId("old".into()), Initiator::Background)
+        .unwrap();
+    h.next();
+    h.fake.wait_call("connect");
+    h.engine
+        .connect(DeviceId("new".into()), Initiator::User)
+        .unwrap();
+    h.next();
+    h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
+    assert!(matches!(h.next(), EngineEvent::Connecting { .. }));
+    h.fake.wait_connects(2);
+    let calls = h.fake.calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(|(_, _, n)| *n).collect::<Vec<_>>(),
+        ["connect", "disconnect", "connect"]
+    );
+    drop(calls);
+    let threads = h.fake.threads.lock().unwrap();
+    assert_eq!(threads[1], threads[2]);
+    assert_ne!(threads[0], threads[1]);
+}
+
+#[test]
+fn identity_comparison_excludes_firmware_but_requires_kind_model_and_known_serial() {
+    let original = spectro_device_sim::demo_state().identity;
+    let mut other = original.clone();
+    other.firmware = None;
+    assert!(original.same_device(&other));
+    other.kind = DeviceKind::Live;
+    assert!(!original.same_device(&other));
+    other = original.clone();
+    other.model.push('2');
+    assert!(!original.same_device(&other));
+    other = original.clone();
+    other.serial = Some("other".into());
+    assert!(!original.same_device(&other));
+    other.serial = None;
+    assert!(!original.same_device(&other));
+    assert!(!other.same_device(&other));
+}
+
+#[test]
+fn measurement_identity_allows_firmware_change_but_never_unknown_serial() {
+    for known in [true, false] {
+        let h = Harness::new();
+        let (c, o) = h.scan();
+        let mut state = spectro_device_sim::demo_state();
+        state.identity.firmware = Some("updated".into());
+        if !known {
+            state.identity.serial = None;
+        }
+        h.fake.emit(
+            c,
+            Some(o),
+            EventKind::Measured(spectro_device_sim::synthetic_result(&state, 0)),
+        );
+        if known {
+            assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
+        } else {
+            assert_eq!(
+                h.next(),
+                EngineEvent::Halted {
+                    cause: HaltCause::Device(DeviceError::UnrecognizedDeviceError)
+                }
+            );
+        }
+    }
 }

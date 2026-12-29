@@ -18,7 +18,6 @@ let package = Package(
         .target(name: "SystemSeamsTesting", dependencies: ["SystemSeams", "SpectroCore"]),
         .target(name: "SpectroUI", dependencies: ["SpectroCore", "SystemSeams"]),
         .testTarget(name: "SpectroCoreTests", dependencies: ["SpectroCore"]),
-        .testTarget(name: "FloorTests", dependencies: ["SpectroCore"]),
         .testTarget(name: "BoundaryTests", dependencies: ["SpectroCore", "SystemSeamsTesting"]),
     ],
     swiftLanguageModes: [.v6]

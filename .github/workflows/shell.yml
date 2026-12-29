@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/build-core test-controls
-      - name: Run Swift Testing through SwiftPM
+      - name: Run Swift tests through SwiftPM
         env:
           SANITIZER: ${{ matrix.sanitizer }}
         run: |
@@ -50,8 +50,8 @@ jobs:
       - name: Package only our tests, preserving executable modes and bundle symlinks
         run: |
           cd apple/DerivedData/package/Build/Products
-          if find Debug/FloorTests.xctest -iname '*nix*' | grep -q .; then exit 1; fi
-          tar -czf "$RUNNER_TEMP/swift-tests.tgz" ./*.xctestrun Debug/FloorTests.xctest
+          if find Debug/BoundaryTests.xctest -iname '*nix*' | grep -q .; then exit 1; fi
+          tar -czf "$RUNNER_TEMP/swift-tests.tgz" ./*.xctestrun Debug/BoundaryTests.xctest
       - uses: actions/upload-artifact@v4
         with:
           name: swift-tests-${{ matrix.sanitizer }}
@@ -74,7 +74,7 @@ jobs:
       # Xcode 27. The grep fails the job if the filter ever matches nothing.
       - run: |
           set -o pipefail
-          xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' -only-testing:FloorTests test-without-building | tee floor.log
+          xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' -only-testing:BoundaryTests test-without-building | tee floor.log
           grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' floor.log
 
   rust-tests:

@@ -57,6 +57,14 @@ pub struct DeviceIdentity {
     pub firmware: Option<String>,
 }
 impl DeviceIdentity {
+    /// Transport handles and firmware can change without changing the instrument.
+    pub fn same_device(&self, other: &Self) -> bool {
+        self.serial.is_some()
+            && self.serial == other.serial
+            && self.kind == other.kind
+            && self.model == other.model
+    }
+
     /// Before serial acquisition the caller must use the discovery entry's provisional name.
     pub fn display_name(&self) -> Option<String> {
         let model = if self.kind == DeviceKind::Simulated {
