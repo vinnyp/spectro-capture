@@ -149,7 +149,11 @@ Cross-document:
 - [x] **DF** — OQ 2 distinguishes ADR-0003's required SQLite features from ADR-0006's macOS floor; owner ratifies the reader floor after both. — PR #17 agent-build amendment.
 - [ ] **QC & Comparison** — when that PRD is written, a QC ΔE comparison against an imported canonical value works as against any other, the imported mark showing ([Import F79](import/prd-inventory-import-fences.md), owner decision N11 of the [Nix Toolkit import review log](../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-0--owner-adjudication-2026-09-26)).
 
-- [ ] **DF / Device / Capture / Collection Mode** — peer review of the 2026-12-29 owner decisions (DF F71–F73, Device F34, Capture F78, Collection Mode F224), before the first build PR that carries any of their rows. Collection Mode also needs a place and wording for F72's "updating" mark, and its remaining delete-undo mentions trimmed.
+- [ ] **DF / Device / Capture / Collection Mode** — peer review of the 2026-12-29 owner decisions (DF F71–F73, Device F34, Capture F78, Collection Mode F224 and F225), before the first build PR that carries any of their rows. Collection Mode also needs a place and wording for F72's "updating" mark, and its remaining delete-undo mentions trimmed.
+
+- [ ] **DF** — needs owner: named states and copy for three cases in [ADR-0003](../decisions/0003-storage.md) — a file that cannot open because its volume is full (it opens intact once there is space); a file renamed outside the app that the app cannot safely follow; and a stranded log found at open, with the offer to save a recovered copy.
+
+- [ ] **DF** — R1.11's list of writes gains the recalculation switch, and R6.2a's old-name log rule gains the exception ADR-0003 §5 makes: a log the app cannot safely match is kept until the user has an accepted copy ([ADR-0003](../decisions/0003-storage.md)).
 
 ## First build PR
 

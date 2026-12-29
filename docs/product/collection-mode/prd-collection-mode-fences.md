@@ -1955,6 +1955,12 @@ Fences F219 and F220 were decided by the owner on 2026-09-26, over the PR #21 fo
 - **Decision:** R1.7 is deferred and E10 does not render in v1, taking the release decision F57 left open. "Undo change" on a bulk edit is unaffected. Any other row or journey that names undo of a delete applies only if R1.7 is scoped again.
 - **Carried by:** R1.7, OQ 10, E10, the Build-dependencies row for undo of a delete.
 
+### F225 — Search in the All items view may load after the list (2026-12-29)
+
+- **Authority:** owner decision, 2026-12-29: "Yes", to showing the list right away with a short "getting search ready" message instead of holding search to 1 s at FILE_ITEMS_CEILING. Peer review pending.
+- **Decision:** The All items view shows its rows within OPEN_COLLECTION_BUDGET, and its search may become ready later, with a message until it does. A single collection is not relaxed: R8.1d stands. Accepting typing while loading, and the exact words of the message, are Claude's proposals. Evidence: the storage spike's cold loads of 1.3–6.4 s on an M5 Max.
+- **Carried by:** R8.2
+
 ## Fence → row map
 
 Each line of this map names the IDs one fence governs, by the **Carried by** grammar above — or
@@ -2185,6 +2191,7 @@ than deciding a WHAT.
 - **F222** — governs no rows
 - **F223** — governs no rows
 - **F224** — R1.7, OQ 10, E10, the Build-dependencies row for undo of a delete
+- **F225** — R8.2
 
 ## Rejected findings
 
