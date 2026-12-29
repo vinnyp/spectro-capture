@@ -126,7 +126,7 @@ The follow-on work each locked PRD recorded at its lock lives in [the post-lock 
 
 | ADR | Decision | Gating PRD |
 |---|---|---|
-| [0003](../decisions/README.md#decision-queue) | Storage schema: the stored mean canonical with the raw payload archived beside it, version history, derived-value recompute, migration mechanism and identifier-comparison data governance | Data Foundation; Inventory Import R2.3/F57 |
+| [0003](../decisions/0003-storage.md) (accepted) | Storage schema: the stored mean canonical with the raw payload archived beside it, version history, derived-value recompute, migration mechanism and identifier-comparison data governance | Data Foundation; Inventory Import R2.3/F57 |
 | [0004](../decisions/README.md#decision-queue) | The capture → collection seam | Capture Mode (the product-level re-open) |
 
 ADRs 0002, 0005, 0006, 0007, and 0008 carry no PRD gate — they are decided from research and the existing vision.
