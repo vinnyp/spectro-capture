@@ -76,6 +76,33 @@ def main():
             "import SpectroCore\n\nenum GeneratedCoreVariant {\n"
             f"    static func verify() {{ {body} }}\n"
             "}\n")
+        # Keep references to test-only bindings out of handwritten Swift, including
+        # the fake's target, which must still compile against the shipping core.
+        boundary = """
+private final class ScheduledBoundaryTask: ClockTask, Sendable {
+    let body: @Sendable () -> Void
+    init(_ body: @escaping @Sendable () -> Void) { self.body = body }
+    func run() { body() }
+}
+public enum BoundaryTestSupport {
+    public static func makeClock() -> BoundaryClock {
+        let clock = TestClock()
+        return BoundaryClock(
+            move: { clock.advance(nanoseconds: $0) },
+            enqueue: { clock.schedule(nanoseconds: $0, task: ScheduledBoundaryTask($1)) },
+            construct: { CaptureEngine.withTestClock(device: $0, listener: $1, clock: clock) },
+            conformance: { runDeviceConformance(device: $0, clock: clock, cycleNanoseconds: $1) })
+    }
+}
+""" if variant == "test-controls" else """
+public enum BoundaryTestSupport {
+    public static func makeClock() -> BoundaryClock {
+        preconditionFailure("Boundary tests require scripts/build-core test-controls")
+    }
+}
+"""
+        with (support / "CoreVariant.swift").open("a") as file:
+            file.write(boundary)
         (stage / "variant").write_text(variant + "\n")
         pointer.symlink_to(stage.relative_to(package), target_is_directory=True)
         os.replace(pointer, package / "Generated")

@@ -15,6 +15,7 @@ PACKAGE_DEPS = {
     "SpectroUI": {"SpectroCore", "SystemSeams"},
     "SpectroCoreTests": {"SpectroCore"},
     "FloorTests": {"SpectroCore"},
+    "BoundaryTests": {"SpectroCore", "SystemSeamsTesting"},
 }
 APP_DEPS = {
     "SpectroCapture": {"SpectroUI"},
@@ -24,7 +25,7 @@ APP_DEPS = {
 # Explicit SDK allowlist: adding a framework is a reviewable change, not an escape hatch.
 SYSTEM_MODULES = {"Swift", "Foundation", "SwiftUI", "AppKit", "Testing", "XCTest",
                   "Darwin", "CoreGraphics", "CoreFoundation", "Observation", "Dispatch",
-                  "os", "OSLog", "Combine", "UniformTypeIdentifiers", "Accessibility"}
+                  "Synchronization", "os", "OSLog", "Combine", "UniformTypeIdentifiers", "Accessibility"}
 
 
 def openstep(source):

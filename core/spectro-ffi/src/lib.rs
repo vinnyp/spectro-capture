@@ -23,3 +23,5 @@ mod tests {
         assert_eq!(env!("MACOSX_DEPLOYMENT_TARGET"), "15.0");
     }
 }
+
+mod boundary;

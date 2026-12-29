@@ -27,4 +27,4 @@ spectro-color = { path = "../spectro-color" }
 default = []
 # The generator and its CLI dependencies are absent from library builds.
 bindgen = ["uniffi/cli"]
-test-controls = ["spectro-engine/test-controls"]
+test-controls = ["spectro-engine/test-controls", "spectro-device/conformance"]
