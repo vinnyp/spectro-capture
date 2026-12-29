@@ -32,7 +32,7 @@ Source of truth, in this order:
 - CSV inventory import in v1
 - `AsyncStream` bridge over the vendor SDK
 - Rust core + SwiftUI shell ([ADR-0001](docs/decisions/0001-rust-core-swiftui-shell.md), accepted after the vision): the data layer lives in the Rust core on the rusqlite family, exact crate deferred. This supersedes the architecture research's GRDB recommendation — don't use GRDB
-- v1 instruments: Nix Spectro 2 and Spectro L, with the Spectro 2 as the model the project verifies on; every user and builder supplies their own Nix license key ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md))
+- v1 instruments: Nix Spectro 2 and Spectro L, with the Spectro 2 as the model the project verifies on; nothing the project publishes contains the Nix SDK or a license key, so the published app has no live instrument support and the live build is made locally with the builder's own SDK copy and key ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md))
 - Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
 - macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
 - Swift 6 strict concurrency from the first commit; Swift Testing for new tests, XCTest for UI tests (ADR-0001)
@@ -61,10 +61,12 @@ Source of truth, in this order:
 
 ## 5. Hardware & the public-repo boundary
 
-The v1 instrument family is the Nix Spectro 2 / Spectro L (Nix Sensor), connected over BLE or USB. The vendor SDK is a **package dependency, never vendored**.
+The v1 instrument family is the Nix Spectro 2 / Spectro L (Nix Sensor), connected over BLE or USB. The vendor SDK is a **package dependency of the live build only, never vendored and never redistributed** ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md)).
 
 - No SDK binaries, headers, or license keys go in this repo, ever, in any commit.
-- CI can build this project. CI **cannot** exercise any device code path — there is no hardware or license key available to it.
+- Never publish a live build, attach one to a PR or release, or upload one as a CI artifact.
+- Never publish results obtained with the SDK (spike results, conformance results, measured values) until Nix consents in writing. A PR says only that hardware verification was done, and by whom.
+- CI builds the published app only. It never downloads the SDK, so it **cannot** compile `NixDevice` or exercise any device code path.
 - Every PR that touches device-facing code needs a human with real hardware to verify it before merge.
 - All device access must go through the `SpectroDevice` seam so that everything above it is testable against the Demo Device without hardware. If you're writing code that talks to the instrument directly instead of through that seam, stop and reconsider.
 - A real vendor-app export — anyone's collection — and any value from it (names, codes, notes, collection names, dates, record counts — format facts and Import M2's cross-file tallies aside — measured values, screenshots) never enter the repo; fixtures are synthetic ([Inventory Import R6.10](docs/product/import/prd-inventory-import.md#6-nix-toolkit-exports)).

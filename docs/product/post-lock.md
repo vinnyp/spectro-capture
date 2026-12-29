@@ -28,6 +28,7 @@ History, kept so no one re-raises them. Each locked PRD recorded amendments its 
 
 ## Next pass over a locked PRD
 
+- [ ] **Device / Capture / Vision** — needs owner: the published app contains no vendor SDK ([ADR-0002](../decisions/0002-v1-instrument-scope.md), Decision 7), but these documents assume the released app connects to an instrument. Settle what the published app shows where a real instrument would be paired (Device §1–§2, UJ1), which licensing rows and vendor-analytics disclosures apply only to the live build (Device R2.1–R2.20, DF R6.6), how conformance results are recorded while they cannot be published (Device R6.21), and whether v1 is worth releasing to Catalogers without live scanning. Moot if Nix permits distribution.
 Document amendments still open. Each waits for the next editing pass over the PRD that owns it.
 
 ### Data Foundation
@@ -242,6 +243,7 @@ Readings the owner takes while dogfooding a build.
 
 ## v1 release
 
+- [ ] **All** — check Nix's written answer on distributing the SDK, building with one's own copy, and publishing results; without it, confirm the release contains no part of the SDK ([ADR-0002](../decisions/0002-v1-instrument-scope.md)).
 Decisions taken when v1 is cut.
 
 - [ ] **Collection Mode / DF** — at v1 release the owner decides delete-undo's fate: if the Data Foundation PRD's OQ 20 is still open, Collection Mode R1.7 and DF R6.3 are marked deferred and v1 ships final deletes behind the counted confirmation and export first — a decision, not a default (Collection Mode F57, F187 and F196, its round-6 plan review's PLAN-8; added in PR #21).

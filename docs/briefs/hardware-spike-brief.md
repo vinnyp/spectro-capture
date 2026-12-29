@@ -14,7 +14,7 @@
 
 ## Before the session
 
-**Before publishing results:** the owner confirms that the agreement with Nix allows SDK measurement results to be published in this public repo. License keys and device serials never go in.
+**Before publishing results:** Nix's EULA bars publicizing results without its written consent (§3.3(b)). Results, the deliverable below included, stay out of this public repo until Nix consents ([ADR-0002](../decisions/0002-v1-instrument-scope.md), Decision 8). License keys and device serials never go in.
 
 The questions below assume the following exists on the day. Confirm each before booking the instrument; three of them need a vendor request raised in advance.
 
