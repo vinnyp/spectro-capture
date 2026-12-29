@@ -1,6 +1,6 @@
 # ADR-0005: Module layout, the device seam, and who runs the work
 
-**Status:** Accepted — ratified 2026-12-29 by the project owner.
+**Status:** Accepted — ratified 2026-12-29 by the project owner. Amended the same day: the vendor SDK moves to a separate live build ([ADR-0002](0002-v1-instrument-scope.md), Decision 7).
 **Date:** 2026-12-29
 **Depends on:** [ADR-0001](0001-rust-core-swiftui-shell.md) (Rust core, SwiftUI shell, UniFFI boundary)
 **Evidence:** [boundary spike](../briefs/rust-boundary-spike-results.md); [Rust research §3, §6, §7](../briefs/rust-primary-language-research-results.md); [architecture research §2](../briefs/macos-swiftui-app-architecture-research-results.md). No shipped app was found with this exact shape, so the layout is reasoned from those sources rather than copied from a precedent.
@@ -36,10 +36,11 @@ apple/
     SystemSeams           protocols for macOS services, and their live versions
     SystemSeamsTesting    controllable versions, and the hardware-free Swift fake device. Test targets only
     SpectroUI             views and view state
-  NixDevice/              Swift package: the only code that imports the vendor SDK
+  NixDevice/              Swift package: the only code that imports the vendor SDK. Not part of the default project
   SpectroCapture.xcodeproj    two thin app targets
     SpectroCapture            the shipped app: composition root, resources, entitlements
     SpectroCaptureTestHost    never shipped: the same app with controllable services and the test-controls core, for UI tests
+  SpectroCaptureLive.xcodeproj    the live build: the same app plus NixDevice. Built locally, never published
 ```
 
 A new crate or target needs a dependency its neighbors must not have, or a boundary the compiler should enforce. There is no `Core`, `Common` or `Shared` module: names say what a module owns.
@@ -52,9 +53,9 @@ A new crate or target needs a dependency its neighbors must not have, or a bound
 - `spectro-store` is the only crate that contains SQL. Only it and `spectro-store-vfs` link SQLite, and only `spectro-store` may depend on `spectro-store-vfs`. `spectro-csv` is the only crate that parses or writes CSV. Both use `spectro-catalog` and `spectro-color`. `spectro-store` also uses `spectro-device`, because it saves device snapshots, known devices and halt records.
 - `spectro-engine` may use every crate except `spectro-ffi`. Only `spectro-ffi` depends on `spectro-engine`. `spectro-ffi` may also use `spectro-device`, for the adapter in §3, and the value types of `spectro-catalog` and `spectro-color`.
 - Every crate sets `#![forbid(unsafe_code)]` except two. `spectro-ffi` needs it for generated code. `spectro-store-vfs` is a small, separately reviewed exception: refused syncs, simulated power loss and a declared-full disk (Data Foundation R7.4, DJ3) have to be produced beneath SQLite, and no safe way to register such a layer in Rust was found. It is a test-only crate unless ADR-0003 needs it in the shipped app to guarantee that writes reach the disk.
-- In Swift: `SystemSeams` depends on nothing in the project. `SpectroCore` depends only on the generated bindings. `SpectroUI` uses `SpectroCore` and `SystemSeams`. `NixDevice` uses `SpectroCore` and the vendor SDK. `SystemSeamsTesting` uses `SystemSeams` and `SpectroCore`. Only the shipped app links `NixDevice`. Only test targets and `SpectroCaptureTestHost` link `SystemSeamsTesting`.
+- In Swift: `SystemSeams` depends on nothing in the project. `SpectroCore` depends only on the generated bindings. `SpectroUI` uses `SpectroCore` and `SystemSeams`. `NixDevice` uses `SpectroCore` and the vendor SDK. `SystemSeamsTesting` uses `SystemSeams` and `SpectroCore`. Only the live build links `NixDevice`, and `SpectroCapture.xcodeproj` does not reference it, so opening or building the default project never downloads the SDK. Only test targets and `SpectroCaptureTestHost` link `SystemSeamsTesting`.
 
-**How the rules are enforced.** Cargo rejects an undeclared dependency. SwiftPM does not do so by default: the review built a target that imported an undeclared sibling. CI therefore runs `swift build --explicit-target-dependency-import-check error`, scans both app targets' imports, and compares every declared dependency with this list, because an agent could otherwise add one.
+**How the rules are enforced.** Cargo rejects an undeclared dependency. SwiftPM does not do so by default: the review built a target that imported an undeclared sibling. CI therefore runs `swift build --explicit-target-dependency-import-check error`, scans every app target's imports, and compares every declared dependency with this list, because an agent could otherwise add one.
 
 ### 3. The device seam
 
@@ -115,7 +116,7 @@ Facts the Rust rules need, such as free space and reachability, are passed into 
 - **Two clocks.** Demo pacing and deadlines use the injected clock. Acknowledgement and cue timings use a second, real clock that a test cannot move (Capture R11.7).
 - **Strict in tests, usable when shipped.** With `test-controls` on, a control that a test uses without configuring fails the test (Device R6.25). The shipped Demo Device has working defaults.
 - **Tests that change conditions mid-run execute inside the app process.** Collection Mode R8.10 bars any build from opening a socket or cross-process service for testing. UI tests run in a separate process, so they drive `SpectroCaptureTestHost` and set its conditions at launch only.
-- **Release builds are checked, not trusted.** The release library is built on its own, because building the whole workspace together can switch features on. CI then inspects that library for test controls, and confirms that the shipped app links neither them nor `SystemSeamsTesting`.
+- **Release builds are checked, not trusted.** The release library is built on its own, because building the whole workspace together can switch features on. CI then inspects that library for test controls, and confirms that the shipped app links neither them nor `SystemSeamsTesting`, and contains no part of the vendor SDK.
 
 This table names an owner for each group of controls. The engineering plan maps each PRD row to one, and a row that fits nowhere comes back to this ADR.
 
@@ -125,9 +126,9 @@ This table names an owner for each group of controls. The engineering plan maps 
 |---|---|---|
 | Core | Linux | Format, `clippy -D warnings`, `cargo nextest`, property tests, the Rust dependency check |
 | Shell | macOS, per [ADR-0006](0006-minimum-macos-version.md) | Binding generation, the core's tests, Swift tests with and without the thread sanitizer, the boundary contract test, the Swift import checks, the check for handwritten `@unchecked Sendable` |
-| App | macOS | Full app build including `NixDevice`, the Demo Device UI tests, the Bluetooth usage-description check, the release-library check |
+| App | macOS | Full build of the published app, the Demo Device UI tests, the Bluetooth usage-description check, the release-library check |
 
-Only the App lane downloads the vendor SDK. The build needs no license key, because the app asks for one only when a real instrument is used. No lane holds a license key or exercises live device code. That still needs a person with the instrument.
+No lane downloads the vendor SDK, holds a license key or exercises live device code. CI therefore cannot tell whether `NixDevice` still compiles. The hardware-free Swift fake implements the same generated protocol, so a change to the seam breaks it in CI too. A PR that changes the seam or `NixDevice` also needs the live build made, and checked on an instrument, by a person who has both.
 
 ## Consequences
 

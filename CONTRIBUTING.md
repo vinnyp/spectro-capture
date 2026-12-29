@@ -17,7 +17,7 @@ If you show up with a PR that adds source code before an architecture ADR exists
 
 These apply to every contribution, code or otherwise. See [AGENTS.md](AGENTS.md) §4 for the full list; the ones most likely to bite a contributor:
 
-- **Never commit vendor SDK binaries, headers, or license keys.** The instrument SDK is a licensed dependency pulled at build time, not something this repository can distribute. If your change needs the SDK, add it as a package dependency — don't vendor any part of it.
+- **Never commit vendor SDK binaries, headers, or license keys.** The instrument SDK is licensed by Nix, and this project may not distribute it. Only the separate live build uses it, with a copy you get from Nix under Nix's terms. Never share a live build.
 - **No cloud features.** This is an offline-first, local-first app. A local SQLite file the user owns is the entire sync strategy — don't propose adding a server, an account system, or a sync service.
 - **Product non-negotiables.** Corrections must never destroy prior data, and out-of-gamut colors must be marked honestly rather than silently substituted. These are product commitments, not implementation details up for debate.
 
@@ -35,9 +35,9 @@ Once code exists: any PR that touches device-facing code should carry the `needs
 
 The architecture ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)) puts all device access behind a `SpectroDevice` seam with a simulated Demo Device, specifically so contributors without a Nix Spectro 2 / Spectro L can build, run, and test the app. Once that seam exists:
 
-- The Demo Device is the default for local development and CI. You should not need real hardware, or a Nix license key, to contribute to most of the app. Using a real instrument needs your own key from Nix.
+- The Demo Device is the default for local development and CI. You should not need real hardware, or a Nix license key, to contribute to most of the app. Using a real instrument means making the live build yourself, with your own SDK copy and key from Nix. We have asked Nix to confirm that its terms allow this; read them before you start.
 - If your change does touch a real-hardware code path, say so explicitly in the PR body, and describe what you verified on a real instrument (or flag that it still needs verification from someone who owns one).
-- CI can build the project but cannot exercise any device code path — there's no hardware or license key available to it. Human verification is the only check for that surface.
+- CI builds the published app, without the SDK. It cannot compile the instrument code or exercise any device code path. Human verification is the only check for that surface.
 
 ## Secret scanning
 

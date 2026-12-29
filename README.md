@@ -31,7 +31,7 @@ Read the docs before assuming anything about how this will be built:
 
 ## Hardware
 
-v1 targets the **Nix Spectro 2 / Spectro L** (Nix Sensor), over BLE or USB. The vendor SDK is a licensed dependency, not something this repository can include — you'll need your own vendor license to run the app against real hardware. The SDK is architecturally single-device and single-session: one instrument, one scan in flight, at a time, so that's what v1 supports.
+v1 targets the **Nix Spectro 2 / Spectro L** (Nix Sensor), over BLE or USB. Nix's license does not let this project distribute its SDK, so the app we publish will not connect to an instrument. It will run against a simulated Demo Device, and import, browse and export collections. To scan with a real instrument you will have to build the app yourself, with your own SDK copy and license key from Nix. We have contacted Nix about this. The SDK is architecturally single-device and single-session: one instrument, one scan in flight, at a time, so that's what v1 supports.
 
 ## Contributing
 
