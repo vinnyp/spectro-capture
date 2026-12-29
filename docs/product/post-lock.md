@@ -205,7 +205,7 @@ Build-review items and the engineering plan's test matrix.
 
 Inputs for ADR-0005's executor and runtime ownership when it is drafted.
 
-- [ ] **DF** — who runs the pending-clearing poll's timer, and holds the activity assertion that keeps App Nap from throttling it, since both straddle ADR-0001's line between the Rust core and the SwiftUI shell; the ADR-0003 item on the round-16 architecture notes carries their detail (Collection Mode F215 and F218, DF F61 and F62, its round-17 and round-18 architecture reviews' ARCH17-6; added in PR #21). AGENTS.md's list of post-lock triggers and ADR-0005's gate cell in the decision queue gain this group at the next documentation pass (its round-19 architecture review's ARCH19-6).
+- [x] **DF** — who runs the pending-clearing poll's timer, and holds the activity assertion that keeps App Nap from throttling it, since both straddle ADR-0001's line between the Rust core and the SwiftUI shell; the ADR-0003 item on the round-16 architecture notes carries their detail (Collection Mode F215 and F218, DF F61 and F62, its round-17 and round-18 architecture reviews' ARCH17-6; added in PR #21). AGENTS.md's list of post-lock triggers and ADR-0005's gate cell in the decision queue gain this group at the next documentation pass (its round-19 architecture review's ARCH19-6). — settled by ADR-0005 §5: the Rust coordinator keeps the deadline, and the shell holds the activity assertion; PR #25.
 
 ## Dogfood
 

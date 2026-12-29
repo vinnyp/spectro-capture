@@ -16,14 +16,14 @@ Source of truth, in this order:
   - browsing a collection at scale — the collection-mode design (data model, rendering, color honesty)
   - macOS SwiftUI app architecture — the chassis: module boundaries, state ownership, concurrency, testability without hardware
   - the hardware spike — `hardware-spike-brief.md`, the questions a person with an instrument answers for the five locked PRDs; its results file lands beside it
-- `docs/decisions/` — Architectural Decision Records: ADR-0001 (the Rust core / SwiftUI shell) and the decision queue in its README. It is the only place a recommendation becomes a decision.
+- `docs/decisions/` — Architectural Decision Records: the accepted ADRs and the decision queue in its README. It is the only place a recommendation becomes a decision.
 - [`docs/product/post-lock.md`](docs/product/post-lock.md) — the post-lock list: the follow-on work every locked PRD recorded at lock, grouped by the trigger that acts on it (the spike, a pass over a locked PRD, the first build PR, ADR-0003, documentation). Check it before starting any of those; tick an item in the same PR that closes it; a new PRD's lock appends here, not to its review log.
 
 **If it isn't in an ADR, it is not decided.** A research brief can recommend an approach with strong evidence behind it; that is still a recommendation, not a commitment, until someone writes the ADR. Do not treat brief language ("recommended," "best practice," "the evidence favors") as settled architecture.
 
 ## 3. Decided / Recommended / Open
 
-**Decided** — settled in the product vision, treated as fixed input by every research brief, and not up for re-litigation in code review:
+**Decided** — settled in the product vision or an accepted ADR, and not up for re-litigation in code review:
 - macOS-only (no iOS, Windows, or Linux)
 - SwiftUI
 - Local SQLite file, owned by the user, portable and directly queryable
@@ -32,20 +32,19 @@ Source of truth, in this order:
 - CSV inventory import in v1
 - `AsyncStream` bridge over the vendor SDK
 - Rust core + SwiftUI shell ([ADR-0001](docs/decisions/0001-rust-core-swiftui-shell.md), accepted after the vision): the data layer lives in the Rust core on the rusqlite family, exact crate deferred. This supersedes the architecture research's GRDB recommendation — don't use GRDB
+- v1 instruments: Nix Spectro 2 and Spectro L, with the Spectro 2 as the model the project verifies on; every user and builder supplies their own Nix license key ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md))
+- Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
+- macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
+- Swift 6 strict concurrency from the first commit; Swift Testing for new tests, XCTest for UI tests (ADR-0001)
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
 - MV over MVVM/TCA for app architecture
-- SPM module split around a `SpectroDevice` protocol with `Mock` and `Live` implementations
-- swift-dependencies for the device seam
-- Swift 6 strict concurrency on the app target
-- Swift Testing for new tests, XCTest retained for UI tests
 - Developer ID signing + notarization, Sparkle for updates
 - gitleaks secret scanning — in place, not a design decision: `.gitleaks.toml` (default rules + a format-agnostic vendor-license-key rule), `lefthook.yml` pre-commit, `.github/workflows/gitleaks.yml` CI. Run `lefthook install` once per clone.
 - a `needs-hardware-verify` PR label — proposed, not yet created; whoever opens the first device-touching PR that needs it creates the label
 
 **Open** — no direction yet, don't assume one and don't build as if one exists:
 - Sandboxed vs. unsandboxed. The architecture research is explicit that this is "a deliberate decision, not an assumed requirement" — don't default to either.
-- Minimum macOS version. Cited APIs across the research span macOS 13.0–15.0; nothing pins a floor.
 - The capture → collection "seam" — the two capture-mode research passes disagree on this. The first pass recommended capture as a full-window modal takeover that hands off to the collection when the session ends; the v2 pass reverses that, recommends writing directly into the live collection, and says explicitly it should be re-opened before the ADR is written. Do not implement either version's proposal as if it were settled.
 - CxF import/export and migration from vendor apps other than the Nix Toolkit — the Toolkit's CSV export imports in v1 with its readings ([Inventory Import §6](docs/product/import/prd-inventory-import.md#6-nix-toolkit-exports)); the rest stays an open research gap.
 - The blob and derived-value schema for stored measurements.
@@ -67,7 +66,7 @@ The v1 instrument family is the Nix Spectro 2 / Spectro L (Nix Sensor), connecte
 - No SDK binaries, headers, or license keys go in this repo, ever, in any commit.
 - CI can build this project. CI **cannot** exercise any device code path — there is no hardware or license key available to it.
 - Every PR that touches device-facing code needs a human with real hardware to verify it before merge.
-- All device access must go through the `SpectroDevice` seam so that everything above it is testable against the mock implementation without hardware. If you're writing code that talks to the instrument directly instead of through that seam, stop and reconsider.
+- All device access must go through the `SpectroDevice` seam so that everything above it is testable against the Demo Device without hardware. If you're writing code that talks to the instrument directly instead of through that seam, stop and reconsider.
 - A real vendor-app export — anyone's collection — and any value from it (names, codes, notes, collection names, dates, record counts — format facts and Import M2's cross-file tallies aside — measured values, screenshots) never enter the repo; fixtures are synthetic ([Inventory Import R6.10](docs/product/import/prd-inventory-import.md#6-nix-toolkit-exports)).
 - Never bypass the pre-commit secret scan (`--no-verify`) to get past a gitleaks finding. If it's a false positive, add a narrow allowlist entry and say why in the PR.
 
@@ -89,9 +88,10 @@ docs/
   product/device-management/ — the Device Management PRD
   product/data-foundation/   — the Data Foundation PRD and its companions
   product/export/            — the Data Export PRD, split out of Data Foundation
+  product/collection-mode/   — the Collection Mode PRD and its companions
   briefs/                    — research briefs + results (see §2)
 docs/solutions/               — documented solutions to past problems (bugs, best practices, workflow patterns), organized by category with YAML frontmatter (module, tags, problem_type); created with the first one
-docs/decisions/               — ADRs (0001 accepted; the README holds the queue)
+docs/decisions/               — ADRs (0001, 0002, 0005 and 0006 accepted; the README holds the queue)
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
 lefthook.yml                   — pre-commit hook config (runs gitleaks)
@@ -99,7 +99,7 @@ lefthook.yml                   — pre-commit hook config (runs gitleaks)
 LICENSE                       — MIT
 ```
 
-Where source code lands, and how it's modularized, is not yet decided beyond the SPM-split recommendation in §3 — see the architecture research results for the reasoning. Don't invent paths beyond what's written there. If you are asked to write the first code and no ADR covers module layout, stop and propose the ADR (or ask) rather than picking a layout on your own.
+Source code lands where [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md) says: the Rust workspace in `core/`, and the Swift packages and Xcode project in `apple/`. Follow its dependency rules. A crate, target or dependency it does not list needs a change to the ADR first. Product code still waits on ADR-0003; ADR-0004 is exempt, because its two prototypes have to be built before it can be decided.
 
 ## 8. Vocabulary
 

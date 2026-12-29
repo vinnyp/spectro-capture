@@ -14,6 +14,8 @@
 
 ## Before the session
 
+**Before publishing results:** the owner confirms that the agreement with Nix allows SDK measurement results to be published in this public repo. License keys and device serials never go in.
+
 The questions below assume the following exists on the day. Confirm each before booking the instrument; three of them need a vendor request raised in advance.
 
 - **A throwaway probe harness** outside the repo (a scratch package against the SDK, never merged — the module-layout ADR is still open, so nothing here shapes the app's layout): it must take a measurement, store the raw payload, reconstruct a measurement from the stored payload and diff the toolkit's derived values (Q2), log SDK events with timestamps (Q7, Q16, Q17, Q18), and time scan cycles over many readings (Q11, Q21).
@@ -102,6 +104,7 @@ Each question names the PRD row(s) it feeds and the constant or copy it closes. 
 ### 14. Vendor auto-reconnect — device OQ 17
 
 - Does the SDK reconnect on its own after a link loss, and can that be disabled or subordinated to the app's single connection authority?
+- Start a connect that cannot complete, abandon it, then connect to a reachable device: does the SDK accept the second attempt, and does the first report anything late? ([ADR-0005](../decisions/0005-module-layout-and-runtime.md) §4 depends on this.)
 - Feeds: R1.15.
 
 ### 15. Per-serial refusal — device OQ 18

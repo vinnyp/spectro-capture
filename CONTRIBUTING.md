@@ -4,9 +4,9 @@ Thanks for your interest. Please read this whole document before opening a PR �
 
 ## Where the project is
 
-SpectroCapture is currently **design, not code**. The repository holds a product vision and three research briefs (with results) that feed the app-architecture decisions still to be made. No source code exists yet, and no architecture ADRs have been written.
+SpectroCapture is currently **design, not code**. The repository holds a product vision, product requirements, research briefs and the first accepted architecture decisions. No source code exists yet.
 
-**Code contributions will open once the architecture ADRs land.** Until then, the most useful way to contribute is to:
+**Code contributions will open once the remaining architecture ADRs land** (see the [decision queue](docs/decisions/README.md#decision-queue)). Until then, the most useful way to contribute is to:
 - Read [`docs/product/vision.md`](docs/product/vision.md) and the research in [`docs/briefs/`](docs/briefs)
 - Open a GitHub Issue or Discussion if you spot a gap, a contradiction, or a question the research didn't answer
 - Weigh in on open questions once they're posted for discussion (see [AGENTS.md](AGENTS.md) §3 for the current Decided / Recommended / Open list)
@@ -33,9 +33,9 @@ Once code exists: any PR that touches device-facing code should carry the `needs
 
 ## Testing without hardware
 
-The recommended architecture (see the app-architecture research results) puts all device access behind a `SpectroDevice` protocol with a `Mock` implementation, specifically so contributors without a Nix Spectro 2 / Spectro L can build, run, and test the app. Once that seam exists:
+The architecture ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)) puts all device access behind a `SpectroDevice` seam with a simulated Demo Device, specifically so contributors without a Nix Spectro 2 / Spectro L can build, run, and test the app. Once that seam exists:
 
-- The mock device is the default for local development and CI. You should not need real hardware to contribute to most of the app.
+- The Demo Device is the default for local development and CI. You should not need real hardware, or a Nix license key, to contribute to most of the app. Using a real instrument needs your own key from Nix.
 - If your change does touch a real-hardware code path, say so explicitly in the PR body, and describe what you verified on a real instrument (or flag that it still needs verification from someone who owns one).
 - CI can build the project but cannot exercise any device code path — there's no hardware or license key available to it. Human verification is the only check for that surface.
 
@@ -58,7 +58,7 @@ If the hook fires on a false positive: prefer a narrow, rule-scoped allowlist en
 
 ## Decisions
 
-Proposing an architecture change means writing an **ADR** (Architectural Decision Record) in `docs/decisions/` (this directory doesn't exist yet — the first ADR creates it). Use the Nygard format, one file per decision:
+Proposing an architecture change means writing an **ADR** (Architectural Decision Record) in `docs/decisions/`. Use the Nygard format, one file per decision:
 
 ```
 docs/decisions/NNNN-title.md
