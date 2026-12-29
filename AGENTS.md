@@ -31,11 +31,11 @@ Source of truth, in this order:
 - Open source from day one
 - CSV inventory import in v1
 - `AsyncStream` bridge over the vendor SDK
+- Rust core + SwiftUI shell ([ADR-0001](docs/decisions/0001-rust-core-swiftui-shell.md), accepted after the vision): the data layer lives in the Rust core on the rusqlite family, exact crate deferred. This supersedes the architecture research's GRDB recommendation — don't use GRDB
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
 - MV over MVVM/TCA for app architecture
 - SPM module split around a `SpectroDevice` protocol with `Mock` and `Live` implementations
-- GRDB as the SQLite library
 - swift-dependencies for the device seam
 - Swift 6 strict concurrency on the app target
 - Swift Testing for new tests, XCTest retained for UI tests
