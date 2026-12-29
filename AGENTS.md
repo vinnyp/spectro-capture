@@ -37,7 +37,7 @@ Source of truth, in this order:
 - Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
 - macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
 - Storage ([ADR-0003](docs/decisions/0003-storage.md)): the app bundles its own SQLite (3.55.0 or later), the file must stay readable by `sqlite3` 3.43.2, one writer connection, no stored search index, no `INSERT OR REPLACE` and no `ANALYZE`; the full table definitions are reviewed before any release writes a user's file
-- Swift 6 strict concurrency from the first commit; Swift Testing for new tests, XCTest for UI tests (ADR-0001)
+- Swift 6 strict concurrency from the first commit; Swift Testing for new tests; XCTest for UI tests and for tests that must also run on macOS 15 (ADR-0001, ADR-0006)
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
 - MV over MVVM/TCA for app architecture
