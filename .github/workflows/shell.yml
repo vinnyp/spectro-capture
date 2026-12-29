@@ -50,8 +50,8 @@ jobs:
       - name: Package only our tests, preserving executable modes and bundle symlinks
         run: |
           cd apple/DerivedData/package/Build/Products
-          if find Debug/SpectroCoreTests.xctest -iname '*nix*' | grep -q .; then exit 1; fi
-          tar -czf "$RUNNER_TEMP/swift-tests.tgz" ./*.xctestrun Debug/SpectroCoreTests.xctest
+          if find Debug/FloorTests.xctest -iname '*nix*' | grep -q .; then exit 1; fi
+          tar -czf "$RUNNER_TEMP/swift-tests.tgz" ./*.xctestrun Debug/FloorTests.xctest
       - uses: actions/upload-artifact@v4
         with:
           name: swift-tests-${{ matrix.sanitizer }}
@@ -70,11 +70,12 @@ jobs:
           name: swift-tests-${{ matrix.sanitizer }}
       - run: tar -xzf swift-tests.tgz
       # No build on the floor OS: a failure here requires the KTD5/ADR-0006 review.
-      # The tests link Xcode's own Testing library, and the image's default Xcode 16.4 is too
-      # old to load tests built by Xcode 27. This picks a newer runner; it does not rebuild.
-      - env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
+      # Only the XCTest bundle: no Xcode on this image can load Swift Testing tests built by
+      # Xcode 27. The grep fails the job if the filter ever matches nothing.
+      - run: |
+          set -o pipefail
+          xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' -only-testing:FloorTests test-without-building | tee floor.log
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' floor.log
 
   rust-tests:
     runs-on: xcode-27
