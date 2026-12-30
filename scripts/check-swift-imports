@@ -15,6 +15,7 @@ PACKAGE_DEPS = {
     "SpectroUI": {"SpectroCore", "SystemSeams"},
     "SpectroCoreTests": {"SpectroCore"},
     "SpectroUITests": {"SpectroUI"},
+    "SystemSeamsTests": {"SystemSeams", "SystemSeamsTesting"},
     "BoundaryTests": {"SpectroCore", "SystemSeamsTesting"},
 }
 APP_DEPS = {
@@ -23,7 +24,7 @@ APP_DEPS = {
     "SpectroCaptureUITests": set(),
 }
 # Explicit SDK allowlist: adding a framework is a reviewable change, not an escape hatch.
-SYSTEM_MODULES = {"CoreText", "Swift", "Foundation", "SwiftUI", "AppKit", "Testing", "XCTest",
+SYSTEM_MODULES = {"AVFoundation", "CoreAudio", "CoreText", "Swift", "Foundation", "SwiftUI", "AppKit", "Testing", "XCTest",
                   "Darwin", "CoreGraphics", "CoreFoundation", "Observation", "Dispatch",
                   "Synchronization", "os", "OSLog", "Combine", "UniformTypeIdentifiers", "Accessibility"}
 
