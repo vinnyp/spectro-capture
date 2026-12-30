@@ -15,10 +15,8 @@ spectro-device = { path = "../spectro-device" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 libsqlite3-sys = { version = "=0.41.0", features = ["bundled"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+tempfile = "=3.27.0"
 
 [features]
 default = []
 test-controls = []
-
-[dev-dependencies]
-tempfile = "=3.27.0"

@@ -1,7 +1,8 @@
+use crate::path_check::FileIdentity;
 use crate::{Error, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use spectro_catalog::*;
-use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectionSnapshot {
@@ -12,14 +13,27 @@ pub struct CollectionSnapshot {
 /// Independent read-only connection. Multi-query reads share a short snapshot.
 pub struct Reader {
     connection: Connection,
+    identity: Arc<FileIdentity>,
 }
 impl Reader {
-    pub(crate) fn connect(path: &Path) -> Result<Self> {
+    pub(crate) fn connect(identity: Arc<FileIdentity>) -> Result<Self> {
+        identity.check()?;
+        let connection =
+            Connection::open_with_flags(&identity.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+        connection.busy_timeout(crate::LOCK_RETRY_WINDOW)?;
+        connection.pragma_update(None, "trusted_schema", 0)?;
+        identity.check()?;
         Ok(Self {
-            connection: Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            connection,
+            identity,
         })
     }
     pub(crate) fn exists(&self, table: &str, id: i64) -> Result<bool> {
+        self.identity.check()?;
         let sql = match table {
             "comparison_data" => "SELECT 1 FROM comparison_data WHERE id=?1",
             "collection" => "SELECT 1 FROM collection WHERE id=?1",
@@ -34,6 +48,7 @@ impl Reader {
             .is_some())
     }
     pub fn collection(&self, id: i64) -> Result<Collection> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let c = read_collection(&tx, id)?;
         tx.commit()?;
@@ -41,6 +56,7 @@ impl Reader {
     }
     /// Rows and the schema header's canonical-color join in one read snapshot.
     pub fn collection_with_colors(&self, id: i64) -> Result<CollectionSnapshot> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let collection = read_collection(&tx, id)?;
         let canonical_colors = read_canonical_colors(&tx, id)?;
@@ -51,9 +67,11 @@ impl Reader {
         })
     }
     pub fn session(&self, id: i64) -> Result<Session> {
+        self.identity.check()?;
         read_session(&self.connection, id)
     }
     pub fn open_session(&self, collection: i64) -> Result<Option<Session>> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let id:Option<i64>=tx.query_row("SELECT id FROM session WHERE collection_id=?1 AND (status='active' OR (status='interrupted' AND resumed=0 AND kind='bulk')) ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END LIMIT 1",[collection],|r|r.get(0)).optional()?;
         let s = id.map(|id| read_session(&tx, id)).transpose()?;
@@ -61,16 +79,19 @@ impl Reader {
         Ok(s)
     }
     pub fn canonical_colors(&self, collection: i64) -> Result<Vec<(i64, Option<DerivedSet>)>> {
+        self.identity.check()?;
         read_canonical_colors(&self.connection, collection)
     }
 
     pub fn reading(&self, id: i64) -> Result<Reading> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let reading = read_reading(&tx, id)?;
         tx.commit()?;
         Ok(reading)
     }
     pub fn reading_record(&self, id: i64) -> Result<StoredReading> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let measurement = read_reading(&tx, id)?;
         let record=tx.query_row("SELECT sequence,is_current,predecessor_id,reason,never_true,quarantined FROM reading WHERE id=?1",[id],|r|Ok(StoredReading {id,sequence:r.get(0)?,is_current:r.get(1)?,predecessor_id:r.get(2)?,reason:r.get(3)?,never_true:r.get(4)?,quarantined:r.get(5)?,measurement}))?;
@@ -79,6 +100,7 @@ impl Reader {
     }
     #[cfg(feature = "test-controls")]
     pub fn content_snapshot(&self) -> Result<Vec<(String, Vec<Vec<String>>)>> {
+        self.identity.check()?;
         let tx = self.connection.unchecked_transaction()?;
         let names = {
             let mut s =
@@ -269,7 +291,7 @@ mod tests {
     fn readers_cannot_write_and_imported_unknowns_are_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reader.sqlite");
-        let mut writer = Writer::create(&path).unwrap();
+        let mut writer = Writer::create_with_lock(&path, &dir.path().join("owner")).unwrap();
         let at = "2026-12-29T18:04:05.123Z";
         let c = writer
             .create_collection(

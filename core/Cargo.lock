@@ -834,6 +834,7 @@ dependencies = [
  "spectro-device",
  "spectro-device-sim",
  "spectro-store",
+ "tempfile",
 ]
 
 [[package]]

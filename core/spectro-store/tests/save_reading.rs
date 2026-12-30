@@ -1,103 +1,8 @@
 #![forbid(unsafe_code)]
 use spectro_catalog::*;
 use spectro_store::*;
-const T: &str = "2026-12-29T18:04:05.123Z";
-fn device() -> DeviceSnapshot {
-    DeviceSnapshot {
-        kind: "simulated".into(),
-        model: Some("Demo".into()),
-        serial: Some("DEMO-0001".into()),
-        firmware: Some("synthetic-fw".into()),
-    }
-}
-fn rows() -> Vec<NewItem> {
-    ["A", "B"]
-        .map(|code| NewItem {
-            code: code.into(),
-            name: None,
-            alternate_code: None,
-            alternate_name: None,
-        })
-        .to_vec()
-}
-fn value() -> ModeValue {
-    ModeValue {
-        scan_mode: "M1".into(),
-        spectrum: Some(Spectrum {
-            start_nm: 400.,
-            end_nm: 420.,
-            step_nm: 10.,
-            values: vec![0.1 + 0.2, f64::from_bits(1), -0.0],
-        }),
-        xyz: Some([0.2, 0.3, 0.4]),
-        illuminant: Some("D65".into()),
-        observer: Some("10".into()),
-    }
-}
-fn reading(item_id: i64, session_id: i64) -> Reading {
-    Reading {
-        item_id,
-        session_id: Some(session_id),
-        measured_at: T.into(),
-        recorded_at: T.into(),
-        device: device(),
-        averaging_basis: Some("spectra".into()),
-        averaging_version: Some(1),
-        spread: Some(Spread {
-            value: 0.7,
-            statistic: "max_delta_e_2000".into(),
-            scan_mode: "M1".into(),
-            illuminant: "D50".into(),
-            observer: "2".into(),
-            agreement: "recorded_only".into(),
-        }),
-        values: vec![value()],
-        samples: (0..3)
-            .map(|i| {
-                let mut v = value();
-                v.spectrum.as_mut().unwrap().values[0] = 0.1 * f64::from(i + 1);
-                v.xyz = Some([f64::from(i) + 0.2, 0.3, 0.4]);
-                Sample {
-                    measured_at: format!("2026-12-29T18:04:05.12{i}Z"),
-                    values: vec![v],
-                    raw_payload: None,
-                }
-            })
-            .collect(),
-        derived: vec![DerivedSet {
-            scan_mode: "M1".into(),
-            illuminant: Some("D50".into()),
-            observer: Some("2".into()),
-            version: 1,
-            absent_reason: None,
-            color: Some(DerivedColor {
-                xyz: [0.1; 3],
-                lab: [0.2; 3],
-                lch: [0.3; 3],
-                luv: [0.4; 3],
-                srgb: [1.2; 3],
-                hsl: [0.5; 3],
-                gamut_clipped: true,
-            }),
-        }],
-    }
-}
-fn setup() -> (tempfile::TempDir, Writer, i64, Vec<i64>, i64) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut writer = Writer::create(&dir.path().join("test.spectro")).unwrap();
-    let c = writer.create_collection("Test", &rows(), T).unwrap();
-    let items = writer
-        .reader()
-        .unwrap()
-        .collection(c)
-        .unwrap()
-        .items
-        .iter()
-        .map(|i| i.id)
-        .collect();
-    let session = writer.start_session(c, &device(), T).unwrap();
-    (dir, writer, c, items, session.id)
-}
+mod common;
+use common::*;
 #[test]
 fn ae4_complete_set_roundtrip_then_last_row_completes_atomically() {
     let (_dir, mut w, c, items, s) = setup();
@@ -260,7 +165,10 @@ fn creating_existing_file_preserves_its_bytes() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("exists");
     std::fs::write(&p, b"foreign file").unwrap();
-    assert!(matches!(Writer::create(&p), Err(Error::FileExists)));
+    assert!(matches!(
+        Writer::create_with_lock(&p, &d.path().join("owner")),
+        Err(Error::Create(CreateFailure::NameTaken))
+    ));
     assert_eq!(std::fs::read(p).unwrap(), b"foreign file");
 }
 #[test]
@@ -280,6 +188,10 @@ fn settings_read_back_on_writer() {
     ] {
         assert_eq!(settings.integers[name], value, "{name}");
     }
+    assert_eq!(
+        settings.integers["busy_timeout"],
+        LOCK_RETRY_WINDOW.as_millis() as i64
+    );
     assert_eq!(settings.journal_mode, "wal");
     assert_eq!(settings.application_id, APPLICATION_ID);
     assert_eq!(settings.user_version, DEVELOPMENT_VERSION);
@@ -351,9 +263,9 @@ fn commit_errors_reconcile_before_reporting_an_outcome() {
 fn schema_failure_leaves_no_file_or_sidecars_and_can_be_retried() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("new.sqlite");
-    assert!(Writer::create_refusing_schema(&path).is_err());
-    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
-    Writer::create(&path).unwrap();
+    assert!(Writer::create_refusing_schema(&path, &d.path().join("owner")).is_err());
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1); // persistent ownership file
+    Writer::create_with_lock(&path, &d.path().join("owner")).unwrap();
 }
 #[test]
 fn an_undecided_set_aside_row_keeps_the_session_open() {

@@ -1,6 +1,8 @@
+use crate::path_check::{FileIdentity, ownership, sidecar};
 use crate::{APPLICATION_ID, CommitOutcome, DEVELOPMENT_VERSION, Error, Reader, Result, SCHEMA};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use spectro_catalog::*;
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -32,6 +34,10 @@ fn settings(connection: &Connection) -> Result<Settings> {
             connection.pragma_query_value(None, name, |r| r.get(0))?,
         );
     }
+    integers.insert(
+        "busy_timeout",
+        connection.pragma_query_value(None, "busy_timeout", |r| r.get(0))?,
+    );
     Ok(Settings {
         integers,
         journal_mode: connection.pragma_query_value(None, "journal_mode", |r| r.get(0))?,
@@ -55,11 +61,22 @@ fn configure(connection: &Connection) -> Result<()> {
     if rusqlite::version_number() < 3_055_000 {
         return Err(Error::SQLiteTooOld);
     }
+    connection.busy_timeout(crate::LOCK_RETRY_WINDOW)?;
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     for &(name, value) in SETTINGS {
         connection.pragma_update(None, name, value)?;
     }
-    verify(connection)
+    verify(connection)?;
+    if connection.pragma_query_value(None, "busy_timeout", |r| r.get::<_, i64>(0))?
+        != crate::LOCK_RETRY_WINDOW.as_millis() as i64
+    {
+        return Err(Error::SettingMismatch("busy_timeout"));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +92,11 @@ pub enum SaveStep {
     RememberedRow,
     Completion,
     BeforeCommit,
+    AfterCommit,
+    CheckpointStart,
+    CheckpointCopied,
+    CheckpointTruncated,
+    CheckpointSynced,
 }
 #[cfg(feature = "test-controls")]
 impl SaveStep {
@@ -103,11 +125,12 @@ pub enum CommitFault {
     BeforeCommit,
     AfterCommit,
 }
-/// Move this owner to the writer thread. Opening existing files and path/ownership
-/// validation belong to U8, which must validate before constructing a writer.
+/// Synchronous connection owner, moved to U9's writer thread.
 pub struct Writer {
-    connection: Connection,
+    connection: WriterConnection,
     path: PathBuf,
+    identity: Arc<FileIdentity>,
+    lock_retry_window: std::cell::Cell<std::time::Duration>,
     #[cfg(feature = "test-controls")]
     fail_at: Option<SaveStep>,
     #[cfg(feature = "test-controls")]
@@ -115,14 +138,110 @@ pub struct Writer {
 }
 impl Writer {
     /// Exclusively reserve a new path; remove this creation's files on any failure.
-    pub fn create(path: &Path) -> Result<Self> {
-        Self::create_inner(path, false)
+    pub fn create_with_lock(path: &Path, lock: &Path) -> Result<Self> {
+        let owner = ownership(lock, path).map_err(crate::open::create_error)?;
+        Self::create_inner(path, false, owner).map_err(crate::open::create_error)
+    }
+    pub fn open(path: &Path, lock: &Path) -> Result<Self> {
+        let owner = ownership(lock, path)?;
+        let m = std::fs::metadata(path)?;
+        if !m.is_file() {
+            return Err(Error::NotOurs);
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let identity = Arc::new(FileIdentity::new(path, file, owner)?);
+        crate::open::validate(&identity)?;
+        identity.check()?;
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        identity.check()?;
+        configure(&connection)?;
+        crate::open::check_schema(&connection)?;
+        let mut writer = Self {
+            connection: WriterConnection::new(connection, identity.clone()),
+            path: path.to_owned(),
+            identity,
+            lock_retry_window: std::cell::Cell::new(crate::LOCK_RETRY_WINDOW),
+            #[cfg(feature = "test-controls")]
+            fail_at: None,
+            #[cfg(feature = "test-controls")]
+            commit_fault: None,
+        };
+        let active = writer
+            .connection
+            .query_row(
+                "SELECT id,elapsed_ms,guard_count FROM session WHERE status='active'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((id, elapsed, guard)) = active {
+            writer.interrupt_session(id, elapsed, guard)?;
+        }
+        Ok(writer)
+    }
+    pub fn path_is_current(&self) -> Result<()> {
+        self.identity.check()
+    }
+    pub fn close(self) -> Result<()> {
+        self.idle()?;
+        Ok(())
     }
     #[cfg(feature = "test-controls")]
-    pub fn create_refusing_schema(path: &Path) -> Result<Self> {
-        Self::create_inner(path, true)
+    pub fn set_lock_retry_window(&self, window: std::time::Duration) -> Result<()> {
+        self.connection.busy_timeout(window)?;
+        self.lock_retry_window.set(window);
+        Ok(())
     }
-    fn create_inner(path: &Path, _refuse_schema: bool) -> Result<Self> {
+    /// Call only when no write waits. Give way immediately to a pinned reader.
+    pub fn idle(&self) -> Result<()> {
+        self.identity.check()?;
+        observe(SaveStep::CheckpointStart);
+        self.connection.busy_timeout(std::time::Duration::ZERO)?;
+        let result = (|| {
+            let (busy, log, copied): (i64, i64, i64) =
+                self.connection
+                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?;
+            observe(SaveStep::CheckpointCopied);
+            if busy != 0 || log != copied {
+                return Ok(());
+            }
+            self.identity.check()?;
+            let busy: i64 =
+                self.connection
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            observe(SaveStep::CheckpointTruncated);
+            if busy == 0 {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(sidecar(&self.path, "-wal"))
+                {
+                    Ok(wal) => wal.sync_all()?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            observe(SaveStep::CheckpointSynced);
+            self.identity.check()
+        })();
+        self.connection.busy_timeout(self.lock_retry_window.get())?;
+        result
+    }
+    #[cfg(feature = "test-controls")]
+    pub fn create_refusing_schema(path: &Path, lock: &Path) -> Result<Self> {
+        Self::create_inner(path, true, ownership(lock, path)?)
+    }
+    fn create_inner(path: &Path, _refuse_schema: bool, owner: std::fs::File) -> Result<Self> {
         let sidecars = ["-wal", "-shm"].map(|suffix| {
             let mut name = path.as_os_str().to_os_string();
             name.push(suffix);
@@ -139,15 +258,18 @@ impl Writer {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     Error::FileExists
                 } else {
-                    Error::Io(e)
+                    e.into()
                 }
             })?;
-        drop(reservation);
+        let identity = Arc::new(FileIdentity::new(path, reservation, owner)?);
         let result = (|| {
             let mut connection =
                 Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            identity.check()?;
             configure(&connection)?;
-            let tx = connection.transaction()?;
+            identity.check()?;
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", DEVELOPMENT_VERSION)?;
             if tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?
@@ -169,10 +291,14 @@ impl Writer {
             if _refuse_schema {
                 return Err(Error::InvalidSet("injected schema failure"));
             }
-            commit(tx, path, "comparison_data", 1)?;
+            commit(tx, &identity, "comparison_data", 1)?;
+            // Publish the development header in the main file before a crash can leave only WAL.
+            connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
             Ok(Self {
-                connection,
+                connection: WriterConnection::new(connection, identity.clone()),
                 path: path.to_owned(),
+                identity: identity.clone(),
+                lock_retry_window: std::cell::Cell::new(crate::LOCK_RETRY_WINDOW),
                 #[cfg(feature = "test-controls")]
                 fail_at: None,
                 #[cfg(feature = "test-controls")]
@@ -180,6 +306,7 @@ impl Writer {
             })
         })();
         if result.is_err() {
+            identity.check()?;
             // These paths were absent before the exclusive reservation, and SQLite is closed.
             for p in sidecars.iter().chain(std::iter::once(&path.to_owned())) {
                 match std::fs::remove_file(p) {
@@ -198,9 +325,10 @@ impl Writer {
         }
     }
     pub fn reader(&self) -> Result<Reader> {
-        Reader::connect(&self.path)
+        Reader::connect(self.identity.clone())
     }
     pub fn settings(&self) -> Result<Settings> {
+        self.identity.check()?;
         settings(&self.connection)
     }
     #[cfg(feature = "test-controls")]
@@ -214,6 +342,7 @@ impl Writer {
     }
 
     pub fn create_collection(&mut self, name: &str, rows: &[NewItem], at: &str) -> Result<i64> {
+        self.identity.check()?;
         verify(&self.connection)?;
         let key = comparison_key(name);
         if key.is_empty() {
@@ -229,7 +358,10 @@ impl Writer {
                 return Err(Error::DuplicateCode);
             }
         }
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
         if tx
             .query_row("SELECT 1 FROM collection WHERE name_key=?1", [&key], |r| {
                 r.get::<_, i64>(0)
@@ -248,7 +380,7 @@ impl Writer {
             tx.execute("INSERT INTO item(collection_id,position,code,code_key,name,alternate_code,alternate_name) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![id,position as i64,row.code,comparison_key(&row.code),row.name,row.alternate_code,row.alternate_name])?;
         }
-        commit(tx, &self.path, "collection", id)?;
+        commit(tx, &self.identity, "collection", id)?;
         Ok(id)
     }
     pub fn start_session(
@@ -257,8 +389,12 @@ impl Writer {
         device: &DeviceSnapshot,
         at: &str,
     ) -> Result<Session> {
+        self.identity.check()?;
         verify(&self.connection)?;
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
         if let Some((id, owner)) = tx
             .query_row(
                 "SELECT id,collection_id FROM session WHERE status='active'",
@@ -291,16 +427,20 @@ impl Writer {
         tx.execute("INSERT INTO session(collection_id,status,previous_session_id,samples_per_row,scan_mode,device_kind,device_model,device_serial,device_firmware,started_at) VALUES(?1,'active',?2,?3,?4,?5,?6,?7,?8,?9)",
             params![collection_id,previous,samples,mode,device.kind,device.model,device.serial,device.firmware,at])?;
         let id = tx.last_insert_rowid();
-        commit(tx, &self.path, "session", id)?;
+        commit(tx, &self.identity, "session", id)?;
         self.reader()?.session(id)
     }
     /// U8 calls this for an active session discovered after an interruption.
     pub fn interrupt_session(&mut self, id: i64, elapsed_ms: i64, guard_count: i64) -> Result<()> {
+        self.identity.check()?;
         verify(&self.connection)?;
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
         if tx.execute("UPDATE session SET status='interrupted',elapsed_ms=?2,guard_count=?3 WHERE id=?1 AND status='active'",params![id,elapsed_ms,guard_count])?!=1 {return Err(Error::NotFound);}
         match tx.commit() {
-            Ok(()) => Ok(()),
+            Ok(()) => self.identity.check().map_err(|_| Error::CommittedFileMoved),
             Err(source) => {
                 let outcome = match self.reader().and_then(|r| r.session(id)) {
                     Ok(s)
@@ -313,6 +453,9 @@ impl Writer {
                     Ok(s) if s.status == SessionStatus::Active => CommitOutcome::NotSaved,
                     _ => CommitOutcome::Unknown,
                 };
+                if self.identity.check().is_err() {
+                    return Err(Error::FileMovedDuringCommit);
+                }
                 Err(Error::Commit { outcome, source })
             }
         }
@@ -322,12 +465,16 @@ impl Writer {
         let fail_at = self.fail_at.take();
         #[cfg(not(feature = "test-controls"))]
         let fail_at = None;
+        self.identity.check()?;
         verify(&self.connection)?;
         if input.samples.iter().any(|s| s.raw_payload.is_some()) {
             return Err(Error::RawPayloadUnsupported);
         }
         validate(input)?;
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
         if tx
             .query_row(
                 "SELECT 1 FROM reading WHERE item_id=?1 AND is_current=1",
@@ -421,7 +568,7 @@ impl Writer {
         if let Some(fault) = self.commit_fault.take() {
             if fault == CommitFault::AfterCommit {
                 if let Err(source) = tx.commit() {
-                    return Err(commit_error(&self.path, "reading", id, source));
+                    return Err(commit_error(&self.identity, "reading", id, source));
                 }
             } else {
                 drop(tx);
@@ -430,30 +577,46 @@ impl Writer {
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
                 None,
             );
-            return Err(commit_error(&self.path, "reading", id, source));
+            return Err(commit_error(&self.identity, "reading", id, source));
         }
-        commit(tx, &self.path, "reading", id)?;
+        commit(tx, &self.identity, "reading", id)?;
         Ok(id)
     }
 }
-fn commit(tx: Transaction<'_>, path: &Path, table: &str, id: i64) -> Result<()> {
+fn commit(tx: Transaction<'_>, identity: &Arc<FileIdentity>, table: &str, id: i64) -> Result<()> {
     // A failed COMMIT can already be durable. Query through an independent reader,
     // after the transaction has closed, before choosing a reported outcome.
     match tx.commit() {
-        Ok(()) => Ok(()),
-        Err(source) => Err(commit_error(path, table, id, source)),
+        Ok(()) => {
+            observe(SaveStep::AfterCommit);
+            identity.check().map_err(|_| Error::CommittedFileMoved)
+        }
+        Err(source) => Err(commit_error(identity, table, id, source)),
     }
 }
-fn commit_error(path: &Path, table: &str, id: i64, source: rusqlite::Error) -> Error {
-    let outcome = match Reader::connect(path).and_then(|r| r.exists(table, id)) {
+fn commit_error(
+    identity: &Arc<FileIdentity>,
+    table: &str,
+    id: i64,
+    source: rusqlite::Error,
+) -> Error {
+    // Refuse reconciliation at a replacement path; no reader may create it.
+    if identity.check().is_err() {
+        return Error::FileMovedDuringCommit;
+    }
+    let outcome = match Reader::connect(identity.clone()).and_then(|r| r.exists(table, id)) {
         Ok(true) => CommitOutcome::Saved,
         Ok(false) => CommitOutcome::NotSaved,
         Err(_) => CommitOutcome::Unknown,
     };
+    if identity.check().is_err() {
+        return Error::FileMovedDuringCommit;
+    }
     Error::Commit { outcome, source }
 }
 
 fn fault(at: Option<SaveStep>, step: SaveStep) -> Result<()> {
+    observe(step);
     #[cfg(feature = "test-controls")]
     if at == Some(step) {
         return Err(Error::Injected(step));
@@ -574,23 +737,26 @@ mod tests {
     fn unreadable_reconciliation_is_unknown_and_does_not_create_a_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.sqlite");
+        let w = Writer::create_with_lock(&path, &dir.path().join("owner")).unwrap();
+        std::fs::rename(&path, dir.path().join("moved")).unwrap();
         let source = rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
             None,
         );
         assert!(matches!(
-            commit_error(&path, "reading", 1, source),
-            Error::Commit {
-                outcome: CommitOutcome::Unknown,
-                ..
-            }
+            commit_error(&w.identity, "reading", 1, source),
+            Error::FileMovedDuringCommit
         ));
         assert!(!path.exists());
     }
     #[test]
     fn wrong_writer_settings_are_named_and_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let w = Writer::create(&dir.path().join("settings.sqlite")).unwrap();
+        let w = Writer::create_with_lock(
+            &dir.path().join("settings.sqlite"),
+            &dir.path().join("owner"),
+        )
+        .unwrap();
         for &(name, value) in SETTINGS {
             let wrong = if value == 0 { 1 } else { 0 };
             w.connection.pragma_update(None, name, wrong).unwrap();
@@ -622,5 +788,75 @@ mod configuration_regression {
                 "{name}"
             );
         }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Never checkpoint a moved file. NO_CKPT_ON_CLOSE also protects it when the
+        // last reader closes later. A normal close re-enables SQLite's cleanup.
+        if self.identity.check().is_ok() && self.idle().is_ok() {
+            let _ = self.connection.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                false,
+            );
+        }
+    }
+}
+
+fn observe(_step: SaveStep) {
+    #[cfg(feature = "test-controls")]
+    test_observer::observe(_step);
+}
+#[cfg(feature = "test-controls")]
+mod test_observer {
+    use super::SaveStep;
+    use std::cell::RefCell;
+    type Hook = Box<dyn FnMut(SaveStep)>;
+    thread_local! { static HOOK: RefCell<Option<Hook>> = RefCell::new(None); }
+    pub fn observe(step: SaveStep) {
+        HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f(step);
+            }
+        });
+    }
+    pub fn set(hook: Option<Hook>) {
+        HOOK.with(|h| *h.borrow_mut() = hook);
+    }
+}
+#[cfg(feature = "test-controls")]
+pub fn set_step_observer(hook: Option<Box<dyn FnMut(SaveStep)>>) {
+    test_observer::set(hook);
+}
+
+// Keep the sole writer connection alive until every reader has closed, so the
+// last close can clean the sidecars through a writable SQLite connection.
+struct WriterConnection {
+    inner: Option<Connection>,
+    identity: Arc<FileIdentity>,
+}
+impl WriterConnection {
+    fn new(connection: Connection, identity: Arc<FileIdentity>) -> Self {
+        Self {
+            inner: Some(connection),
+            identity,
+        }
+    }
+}
+impl std::ops::Deref for WriterConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.inner.as_ref().unwrap()
+    }
+}
+impl std::ops::DerefMut for WriterConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.inner.as_mut().unwrap()
+    }
+}
+impl Drop for WriterConnection {
+    fn drop(&mut self) {
+        *self.identity.deferred_writer.lock().unwrap() = self.inner.take();
     }
 }
