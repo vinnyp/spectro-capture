@@ -9,7 +9,7 @@ import sys
 from binary_checks import VENDOR_PATTERN
 
 BLUETOOTH = "SpectroCapture uses Bluetooth to connect to your color instrument."
-FORBIDDEN = re.compile(r"spectro_sample_list_marker|SampleList|Practice drawer \(developer\)|spectro_test_controls_marker|test.?controls|SystemSeamsTesting|" + VENDOR_PATTERN, re.I)
+FORBIDDEN = re.compile(r"spectro_sample_list_marker|sample[_ ]?list|Practice drawer \(developer\)|spectro_test_controls_marker|test.?controls|SystemSeamsTesting|" + VENDOR_PATTERN, re.I)
 
 
 def output(*args):
