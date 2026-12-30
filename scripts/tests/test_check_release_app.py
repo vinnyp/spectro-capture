@@ -59,6 +59,14 @@ class ReleaseAppTests(unittest.TestCase):
         self.symbols = "_unix Phoenix phoenix"
         self.assertEqual(self.check(), [])
 
+    def test_only_the_approved_vendor_app_name_passes(self):
+        self.symbols = "From Nix Toolkit\nimported from Nix Toolkit\n"
+        self.assertEqual(self.check(), [])
+        for text in ("Nix", "Nix Sensor", "NixToolkit", "_NixToolkit_init", "Nix Toolkits", "From Nix Toolkit\nNixUniversalSDK"):
+            with self.subTest(text=text):
+                self.symbols = text
+                self.assertTrue(self.check())
+
     def test_embedded_vendor_framework_fails(self):
         (self.app / "Contents/Frameworks/NixSensorSDK.framework").mkdir(parents=True)
         self.assertTrue(any("forbidden app content" in e for e in self.check()))

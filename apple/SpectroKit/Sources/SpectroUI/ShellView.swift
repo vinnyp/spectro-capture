@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Temporary launch surface for the Rust/Swift boundary proof, before product screens.
 public struct ShellView: View {
-    public init() {}
+    public init() { DesignFonts.register() }
 
     public var body: some View {
         VStack(spacing: 12) {
