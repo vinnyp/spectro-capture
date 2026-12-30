@@ -37,6 +37,14 @@ class CrateDependencyTests(unittest.TestCase):
         with (self.core / relative).open("a") as file:
             file.write(text)
 
+    def add_to_section(self, relative, section, line):
+        # TOML allows a section once, and the real manifest may already have it.
+        path = self.core / relative
+        text = path.read_text()
+        header = f"[{section}]\n"
+        path.write_text(text.replace(header, header + line, 1) if header in text
+                        else f"{text}\n{header}{line}")
+
     def dependency(self, dependency, kind="dependencies", renamed=False):
         # Local stand-ins keep metadata tests offline, even for banned packages.
         stub = Path(self.temp.name) / dependency
@@ -46,9 +54,9 @@ class CrateDependencyTests(unittest.TestCase):
             f'[package]\nname = "{dependency}"\nversion = "0.1.0"\n'
         )
         key = "alias" if renamed else dependency
-        self.append(
-            "spectro-color/Cargo.toml",
-            f'\n[{kind}]\n{key} = {{ package = "{dependency}", path = "{stub}" }}\n',
+        self.add_to_section(
+            "spectro-color/Cargo.toml", kind,
+            f'{key} = {{ package = "{dependency}", path = "{stub}" }}\n',
         )
 
     def test_clean_workspace_from_another_directory(self):
@@ -60,9 +68,9 @@ class CrateDependencyTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 manifest = self.core / "spectro-color/Cargo.toml"
                 original = manifest.read_text()
-                self.append(
-                    "spectro-color/Cargo.toml",
-                    f'\n[{kind}]\nrenamed = {{ package = "spectro-store", path = "../spectro-store" }}\n',
+                self.add_to_section(
+                    "spectro-color/Cargo.toml", kind,
+                    f'renamed = {{ package = "spectro-store", path = "../spectro-store" }}\n',
                 )
                 self.run_check("forbidden project dependency spectro-store")
                 manifest.write_text(original)

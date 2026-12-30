@@ -3,7 +3,8 @@ from pathlib import Path
 import re
 import subprocess
 
-VENDOR_PATTERN = r"nix(?:universal|device|sensor|sdk)|\b_?Nix\w*|nix[_-]?(?:sensor|sdk)|sample[_ ]?list"
+# A name that starts with "unix" is not a vendor name: SQLite has unixDeviceCharacteristics.
+VENDOR_PATTERN = r"(?<!\bu)(?<!\b_u)nix(?:universal|device|sensor|sdk)|\b_?Nix\w*|nix[_-]?(?:sensor|sdk)|sample[_ ]?list"
 VENDOR = re.compile(VENDOR_PATTERN, re.I)
 MACHO_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe',
                 b'\xbe\xba\xfe\xca', b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca',
