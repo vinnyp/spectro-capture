@@ -55,6 +55,10 @@ class ReleaseAppTests(unittest.TestCase):
                 self.symbols = symbol
                 self.assertTrue(any("forbidden symbol" in e for e in self.check()))
 
+    def test_sample_list_developer_name_fails_even_without_symbols(self):
+        self.symbols = "Practice drawer (developer)"
+        self.assertTrue(any("forbidden symbol or string" in e for e in self.check()))
+
     def test_sample_list_source_in_bundle_fails(self):
         source = self.app / "Contents/Resources/Debug/SampleList.swift"
         source.parent.mkdir(parents=True)

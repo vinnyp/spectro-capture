@@ -84,6 +84,10 @@ The Rust workspace is in place. Current tree:
 ```
 core/                         — Rust workspace, toolchain and crate boundaries (ADR-0005)
 apple/                        — Swift 6 package, app/test-host project and xcconfig settings
+  SpectroCapture/             — one-window Demo Device app and Debug-only invented sample list
+  SpectroCaptureTestHost/     — isolated UI host; requires SPECTRO_TEST_FOLDER
+  SpectroCaptureUITests/      — XCTest quit/reopen/resume and duplicate-list journeys
+  SpectroKit/                 — core bridge, system services, capture model, views and unit tests
 scripts/                      — core build, dependency/import/release checks and Python tests
 docs/
   product/vision.md          — product vision, scope, personas, journeys

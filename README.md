@@ -17,7 +17,17 @@ If you search for software that talks to a consumer spectrophotometer, what you'
 
 ## Status
 
-**Pre-code.** There is no application yet. This repository holds the product vision, the product requirements, research, and the architecture decisions made so far in [`docs/decisions/`](docs/decisions/README.md). The decisions that had to come before code are made, including the storage design; the engineering plan is next.
+The first working slice uses the Demo Device on a temporary capture screen. It opens a local SQLite file, scans invented swatches, shows saved readings and resumes an unfinished collection after relaunch. CSV import, real instruments, export and the final capture layout are not built yet. Development files are for sample data; real collections wait for the storage gate in the engineering plan.
+
+To run the Debug app, use Apple silicon, macOS 15 or later and full Xcode 27:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+scripts/build-core shipping
+open apple/SpectroCapture.xcodeproj
+```
+
+Select the SpectroCapture scheme and Debug configuration, then run. Choose where to keep the file, pick Demo Device, and choose Debug → Load sample list (developer). Start capture and scan the twelve invented swatches. Return scans while the capture area has focus; the Scan button works too. Each swatch takes three samples. Quit and reopen to resume. Loading the sample list again is refused because the collection already exists. Release builds exclude the sample list and begin with the empty collection wording.
 
 Read the docs before assuming anything about how this will be built:
 - [`docs/product/vision.md`](docs/product/vision.md) — what this is, who it's for, scope
@@ -35,7 +45,7 @@ v1 targets the **Nix Spectro 2 / Spectro L** (Nix Sensor), over BLE or USB. Nix'
 
 ## Contributing
 
-Contributions are welcome once the architecture ADRs land. See [CONTRIBUTING.md](CONTRIBUTING.md) for the current stage and how to get involved before then.
+Contributions go through a branch, review and an attended merge. See [CONTRIBUTING.md](CONTRIBUTING.md) for the current stage and how to get involved before then.
 
 ## License
 
