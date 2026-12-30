@@ -9,4 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-spectro-color = { path = "../spectro-color" }
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_normalizer_data = "=2.4.0"
+icu_casemap_data = "=2.4.0"
+icu_properties_data = "=2.4.0"
