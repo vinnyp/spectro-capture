@@ -96,6 +96,8 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+const OWNERSHIP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(crate) fn ownership(path: &Path, database: &Path) -> Result<File> {
     // The separate lock must never create the database itself on a missing open.
     if std::path::absolute(path)? == std::path::absolute(database)?
@@ -113,9 +115,19 @@ pub(crate) fn ownership(path: &Path, database: &Path) -> Result<File> {
         .truncate(false)
         .open(path)
         .map_err(Error::LockUnavailable)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Error::LockedByAnotherApp),
-        Err(std::fs::TryLockError::Error(e)) => Err(Error::LockUnavailable(e)),
+    // A copy that is just quitting, or a process being started that briefly inherits the
+    // handle, still holds the lock for a moment. That is not a second running copy.
+    let deadline = std::time::Instant::now() + OWNERSHIP_GRACE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(Error::LockedByAnotherApp);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::LockUnavailable(e)),
+        }
     }
 }

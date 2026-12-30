@@ -152,7 +152,11 @@ impl Harness {
             path,
             lock,
         };
-        assert!(matches!(h.next(), EngineEvent::FileReady { .. }));
+        let opened = h.next();
+        assert!(
+            matches!(opened, EngineEvent::FileReady { .. }),
+            "{opened:?}"
+        );
         h
     }
     fn next(&self) -> EngineEvent {
@@ -576,18 +580,29 @@ fn moved_file_refuses_last_sample_and_keeps_prior_reading() {
     h.sample(2, 2);
     let moved = h.directory.path().join("moved.sqlite");
     std::fs::rename(&h.path, &moved).unwrap();
-    h.sample(2, 3);
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 2 });
-    let mut refused = false;
-    let mut halted = false;
-    while !refused || !halted {
+    h.engine.trigger().unwrap();
+    // The writer may notice the move while tidying up after row 1, or only at this save.
+    let (mut answered, mut halted) = (false, false);
+    while !answered || !halted {
         match h.next() {
+            EngineEvent::TriggerAccepted { .. } => {
+                answered = true;
+                h.wait_schedule(spectro_device_sim::DEMO_SCAN_CYCLE);
+                h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
+            }
             EngineEvent::SaveRefused {
                 row: 2,
                 cause: SaveCause::FileMoved,
                 outcome: SaveOutcome::NotSaved,
-            } => refused = true,
-            EngineEvent::SamplesDiscarded { row: 2, .. } => {}
+            }
+            | EngineEvent::Measurement { .. }
+            | EngineEvent::SampleAccepted { row: 2, .. }
+            | EngineEvent::SavingRow { row: 2 }
+            | EngineEvent::SamplesDiscarded { row: 2, .. }
+            | EngineEvent::StaleResult { .. } => {}
+            EngineEvent::TriggerRejected {
+                reason: Rejection::SessionHalted,
+            } => answered = true,
             EngineEvent::Halted {
                 cause: HaltCause::Save | HaltCause::FileMoved,
             } => halted = true,
@@ -595,7 +610,14 @@ fn moved_file_refuses_last_sample_and_keeps_prior_reading() {
         }
     }
     assert!(!h.path.exists());
-    h.quit();
+    h.engine.prepare_to_quit().unwrap();
+    loop {
+        match h.next() {
+            EngineEvent::ReadyToQuit => break,
+            EngineEvent::StaleResult { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
     assert_eq!(sql(&moved, "SELECT count(*) FROM reading"), "1");
 }
 #[cfg(feature = "test-controls")]

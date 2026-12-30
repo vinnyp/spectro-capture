@@ -642,3 +642,17 @@ fn creating_never_replaces_a_file_that_appears_meanwhile() {
     assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
     assert_eq!(std::fs::read_dir(&place).unwrap().count(), 1);
 }
+
+#[test]
+fn reopening_while_the_last_copy_is_still_closing_waits_for_it() {
+    let (d, w, _, _, _) = setup();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let closing = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        w.close().unwrap();
+    });
+    release.send(()).unwrap();
+    Writer::open(&d.path().join("test.spectro"), &d.path().join("owner")).unwrap();
+    closing.join().unwrap();
+}
