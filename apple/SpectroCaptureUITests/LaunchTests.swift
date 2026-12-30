@@ -42,6 +42,9 @@ final class LaunchTests: XCTestCase {
             // It is a menu button on current macOS and a pop-up button on macOS 15.
             if issue.auditType == .action, let element, [.menuButton, .popUpButton].contains(element.elementType),
                element.identifier == "device.menu" { return true }
+            // On macOS 15 the audit says the same menu has no description even when it has a label to read.
+            if issue.auditType == .sufficientElementDescription, let element, element.elementType == .popUpButton,
+               element.identifier == "device.menu", !element.label.isEmpty { return true }
             var measured = ""
             if issue.auditType == .contrast, let element {
                 // Contrast rules leave out controls that are switched off.
