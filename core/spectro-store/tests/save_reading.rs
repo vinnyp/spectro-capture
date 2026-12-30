@@ -284,3 +284,41 @@ fn an_undecided_set_aside_row_keeps_the_session_open() {
         assert_eq!(session.status, expected, "settled {settled}");
     }
 }
+
+#[test]
+fn completion_summary_follows_two_sessions_and_excludes_other_chains() {
+    let (_dir, mut w, c, items, first) = setup();
+    w.save_set(&reading(items[0], first), 1500).unwrap();
+    w.end_session(first, 2100, 0, T).unwrap();
+    let second = w.start_session(c, &device(), T).unwrap();
+    w.interrupt_session(second.id, 700, 0).unwrap();
+    let third = w.start_session(c, &device(), T).unwrap();
+    assert_eq!(third.previous_session_id, Some(second.id));
+    w.save_set(&reading(items[1], third.id), 2300).unwrap();
+    assert_eq!(
+        w.reader().unwrap().capture_summary(third.id).unwrap(),
+        CaptureSummary {
+            captured: 2,
+            elapsed_ms: 3000,
+            chain_captured: 1,
+        }
+    );
+    assert!(w.reader().unwrap().capture_summary(i64::MAX).is_err());
+}
+
+#[test]
+fn completion_summary_counts_both_sessions_in_a_resumed_chain() {
+    let (_dir, mut w, c, items, first) = setup();
+    w.save_set(&reading(items[0], first), 1500).unwrap();
+    w.interrupt_session(first, 2100, 0).unwrap();
+    let second = w.start_session(c, &device(), T).unwrap();
+    w.save_set(&reading(items[1], second.id), 2300).unwrap();
+    assert_eq!(
+        w.reader().unwrap().capture_summary(second.id).unwrap(),
+        CaptureSummary {
+            captured: 2,
+            elapsed_ms: 4400,
+            chain_captured: 2,
+        }
+    );
+}

@@ -416,7 +416,10 @@ impl Loop {
                 // The answer is reported even after a halt: it is the only word on this reading.
                 let capture = self.capture.as_mut().expect("a save has its capture");
                 match answer {
-                    Ok(Answer::Saved { remembered }) => {
+                    Ok(Answer::Saved {
+                        remembered,
+                        complete,
+                    }) => {
                         let collection = capture.collection.id;
                         let next = capture.saved(remembered, self.clock.now());
                         self.emit(EngineEvent::RowSaved {
@@ -430,7 +433,13 @@ impl Loop {
                             Ok(None) => {
                                 // Finished: a later disconnect is not a halt, and another may start.
                                 self.session = None;
-                                self.emit(EngineEvent::CaptureComplete { collection });
+                                let summary = complete.expect("last save has completion figures");
+                                self.emit(EngineEvent::CaptureComplete {
+                                    collection,
+                                    captured: summary.captured,
+                                    elapsed_ms: summary.elapsed_ms,
+                                    chain_captured: summary.chain_captured,
+                                });
                             }
                             Err(_) => self.halt(HaltCause::FileChanged),
                         }

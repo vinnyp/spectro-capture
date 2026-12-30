@@ -5,7 +5,7 @@ mod path_check;
 mod reader;
 mod writer;
 pub use open::CreateFailure;
-pub use reader::{CollectionSnapshot, CollectionSummary, Reader};
+pub use reader::{CaptureSummary, CollectionSnapshot, CollectionSummary, Reader};
 #[cfg(feature = "test-controls")]
 pub use writer::{CommitFault, SaveStep, set_step_observer};
 pub use writer::{Settings, Writer};

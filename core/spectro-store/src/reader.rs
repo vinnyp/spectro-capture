@@ -19,6 +19,13 @@ pub struct CollectionSummary {
     pub resume_available: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureSummary {
+    pub captured: i64,
+    pub elapsed_ms: i64,
+    pub chain_captured: i64,
+}
+
 /// Independent read-only connection. Multi-query reads share a short snapshot.
 pub struct Reader {
     connection: Connection,
@@ -89,6 +96,27 @@ impl Reader {
             collection,
             canonical_colors,
         })
+    }
+    /// Completion figures from one snapshot, including every resumed predecessor.
+    pub fn capture_summary(&self, session: i64) -> Result<CaptureSummary> {
+        self.identity.check()?;
+        let summary = self.connection.query_row(
+            "WITH RECURSIVE chain(id,previous_session_id,elapsed_ms) AS (
+                SELECT id,previous_session_id,elapsed_ms FROM session WHERE id=?1
+                UNION
+                SELECT s.id,s.previous_session_id,s.elapsed_ms FROM session s
+                JOIN chain c ON s.id=c.previous_session_id
+            )
+            SELECT
+                (SELECT count(*) FROM item WHERE collection_id=s.collection_id AND state='captured'),
+                (SELECT sum(elapsed_ms) FROM chain),
+                (SELECT count(DISTINCT item_id) FROM reading WHERE session_id IN (SELECT id FROM chain))
+            FROM session s WHERE s.id=?1",
+            [session],
+            |r| Ok(CaptureSummary { captured: r.get(0)?, elapsed_ms: r.get(1)?, chain_captured: r.get(2)? }),
+        )?;
+        self.identity.check()?;
+        Ok(summary)
     }
     pub fn session(&self, id: i64) -> Result<Session> {
         self.identity.check()?;

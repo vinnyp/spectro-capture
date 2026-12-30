@@ -49,6 +49,18 @@ class ReleaseAppTests(unittest.TestCase):
         self.symbols += "\n_uniffi_spectro_ffi_fn_func_spectro_test_controls_marker"
         self.assertTrue(any("spectro_test_controls_marker" in e for e in self.check()))
 
+    def test_sample_list_symbol_or_marker_fails(self):
+        for symbol in ("_$s14SpectroCapture10SampleListO", "spectro_sample_list_marker"):
+            with self.subTest(symbol=symbol):
+                self.symbols = symbol
+                self.assertTrue(any("forbidden symbol" in e for e in self.check()))
+
+    def test_sample_list_source_in_bundle_fails(self):
+        source = self.app / "Contents/Resources/Debug/SampleList.swift"
+        source.parent.mkdir(parents=True)
+        source.write_text("synthetic sample list fixture")
+        self.assertTrue(any("forbidden app content" in e for e in self.check()))
+
     def test_testing_module_and_vendor_symbol_fail(self):
         for symbol in ("_$s18SystemSeamsTesting", "_NixSensorSDK_initialize", "_$s15NixUniversalSDK10DeviceScanC", "$s9NixDevice0aB0C", "_OBJC_CLASS_$_NixSensor"):
             with self.subTest(symbol=symbol):

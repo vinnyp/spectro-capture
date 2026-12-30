@@ -66,7 +66,7 @@ def main():
         sys.exit(f"Release inspection could not run: {error}")
     if errors:
         sys.exit("\n".join(errors))
-    print("Release app: arm64, macOS 15.0, Bluetooth description present; no test controls or vendor SDK.")
+    print("Release app: arm64, macOS 15.0, Bluetooth description present; no sample list, test controls or vendor SDK.")
 
 
 if __name__ == "__main__":

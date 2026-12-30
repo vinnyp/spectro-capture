@@ -121,6 +121,9 @@ pub enum EngineEvent {
     },
     CaptureComplete {
         collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
     },
     ReadyToQuit,
     /// The save that quitting waited for failed. The app stays open to say so.

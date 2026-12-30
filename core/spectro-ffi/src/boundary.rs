@@ -460,6 +460,9 @@ pub enum EngineEvent {
     },
     CaptureComplete {
         collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
     },
     ReadyToQuit,
     QuitCancelled,
@@ -591,7 +594,17 @@ impl From<e::EngineEvent> for EngineEvent {
                 cause: cause.into(),
                 outcome: outcome.into(),
             },
-            e::EngineEvent::CaptureComplete { collection } => Self::CaptureComplete { collection },
+            e::EngineEvent::CaptureComplete {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            } => Self::CaptureComplete {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            },
             e::EngineEvent::ReadyToQuit => Self::ReadyToQuit,
             e::EngineEvent::QuitCancelled => Self::QuitCancelled,
             e::EngineEvent::Connecting {

@@ -378,7 +378,7 @@ fn exact_scan_order_commits_before_confirmation_and_completes() {
         ),
         "complete"
     );
-    assert_eq!(h.next(), EngineEvent::CaptureComplete { collection: 1 });
+    assert_completion(&h);
     h.engine.trigger().unwrap();
     assert_eq!(
         h.next(),
@@ -440,7 +440,7 @@ fn full_twenty_four_rows_quit_resume_and_independent_color_calculation() {
         let index = (row - 9) as u64 * 3;
         verify_color(&h, row, index, &color);
     }
-    assert_eq!(h.next(), EngineEvent::CaptureComplete { collection: 1 });
+    assert_completion(&h);
     assert_eq!(
         sql(
             &h.path,
@@ -1318,7 +1318,7 @@ fn another_collection_starts_after_one_is_finished() {
     h.connect();
     h.start();
     h.save_row(1);
-    assert_eq!(h.next(), EngineEvent::CaptureComplete { collection: 1 });
+    assert_completion(&h);
     h.engine.start_capture(2, ShellFacts::default()).unwrap();
     assert!(matches!(h.next(), EngineEvent::PreflightReport { .. }));
     assert!(matches!(
@@ -1375,7 +1375,7 @@ fn unplugging_after_the_last_row_is_not_a_halt() {
     h.connect();
     h.start();
     h.save_row(1);
-    assert_eq!(h.next(), EngineEvent::CaptureComplete { collection: 1 });
+    assert_completion(&h);
     h.engine.disconnect().unwrap();
     assert_eq!(h.next(), EngineEvent::Disconnected);
 }
@@ -1433,13 +1433,14 @@ fn ending_is_reported_only_once_the_file_says_so() {
     h.start();
     h.save_row(1);
     let mut other = std::process::Command::new("/usr/bin/sqlite3")
+        .arg("-bail")
         .arg(&h.path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut input = other.stdin.take().unwrap();
-    writeln!(input, "BEGIN IMMEDIATE; SELECT 'locked';").unwrap();
+    writeln!(input, ".timeout 5000\nBEGIN IMMEDIATE;\nSELECT 'locked';").unwrap();
     let mut line = String::new();
     std::io::BufReader::new(other.stdout.take().unwrap())
         .read_line(&mut line)
@@ -1467,6 +1468,8 @@ fn a_collection_changed_by_another_tool_stops_the_session_without_a_crash() {
     h.start();
     h.sample(1, 1);
     let changed = std::process::Command::new("/usr/bin/sqlite3")
+        .arg("-cmd")
+        .arg(".timeout 5000")
         .arg(&h.path)
         .arg("UPDATE item SET state='captured' WHERE id=2")
         .status()
@@ -1525,4 +1528,32 @@ fn a_session_already_under_way_keeps_its_elapsed_time() {
     let again =
         spectro_engine::capture::Capture::new(capture.collection, session, Duration::ZERO).unwrap();
     assert_eq!(again.elapsed_ms(Duration::from_secs(4)), 64_000);
+}
+
+fn assert_completion(h: &Harness) {
+    let EngineEvent::CaptureComplete {
+        collection,
+        captured,
+        elapsed_ms,
+        chain_captured,
+    } = h.next()
+    else {
+        panic!("expected completion")
+    };
+    assert_eq!(collection, 1);
+    assert_eq!(
+        captured.to_string(),
+        sql(
+            &h.path,
+            "SELECT count(*) FROM item WHERE collection_id=1 AND state='captured'"
+        )
+    );
+    assert_eq!(chain_captured, captured);
+    assert_eq!(
+        elapsed_ms.to_string(),
+        sql(
+            &h.path,
+            "SELECT sum(elapsed_ms) FROM session WHERE collection_id=1"
+        )
+    );
 }

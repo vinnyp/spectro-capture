@@ -56,6 +56,7 @@ pub(crate) enum Answer {
     Started(c::Collection, c::Session),
     Saved {
         remembered: Option<i64>,
+        complete: Option<s::CaptureSummary>,
     },
     SavePostReadFailed(s::Error),
     Done,
@@ -210,11 +211,19 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                         let reader = w.reader()?;
                         let collection = reader.session(reading.session_id.unwrap())?.collection_id;
                         let remembered = reader.collection(collection)?.remembered_item_id;
+                        let complete = if remembered.is_none() {
+                            Some(reader.capture_summary(reading.session_id.unwrap())?)
+                        } else {
+                            None
+                        };
                         w.path_is_current()?;
-                        Ok(remembered)
+                        Ok((remembered, complete))
                     })();
                     match progress {
-                        Ok(remembered) => Ok(Answer::Saved { remembered }),
+                        Ok((remembered, complete)) => Ok(Answer::Saved {
+                            remembered,
+                            complete,
+                        }),
                         Err(e) => Ok(Answer::SavePostReadFailed(e)),
                     }
                 }
