@@ -20,7 +20,7 @@ struct CaptureSwatchTable: View {
         Table(rows) {
             TableColumn("") { row in chip(row) }.width(128)
             TableColumn("Code") { row in CaptureCodeCell(row: row, display: display) }.width(min: 80, ideal: 100)
-            TableColumn("Name") { row in Text(row.name ?? "") }.width(min: 100, ideal: 170)
+            TableColumn("Name") { row in Text(row.name ?? "") }.width(min: 100, ideal: 130)
             TableColumn("State") { row in CaptureStateCell(row: row) }.width(100)
             TableColumn("L*") { row in CaptureNumberCell(row: row, component: .l) }.width(55).alignment(.trailing)
             TableColumn("C*") { row in CaptureNumberCell(row: row, component: .c) }.width(55).alignment(.trailing)
@@ -29,6 +29,7 @@ struct CaptureSwatchTable: View {
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .background(DesignTokens.color("content", scheme))
+        .accessibilityLabel(TemporaryCopy.swatchTable)
         .accessibilityIdentifier("swatch-table")
         .background(TableViewport(row: rows.firstIndex { $0.id == currentRowID }))
     }
@@ -94,7 +95,7 @@ private struct TableViewport: NSViewRepresentable {
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); scroll() }
         func scroll() {
             DispatchQueue.main.async { [weak self] in
-                guard let self, window != nil, let row else { return }
+                guard let self, window != nil else { return }
                 @MainActor func table(in view: NSView) -> NSTableView? {
                     if let table = view as? NSTableView, table.tableColumns.count == 7 { return table }
                     for child in view.subviews { if let found = table(in: child) { return found } }
@@ -102,8 +103,10 @@ private struct TableViewport: NSViewRepresentable {
                 }
                 var ancestor = superview
                 while let view = ancestor {
-                    if let table = table(in: view), row < table.numberOfRows {
-                        table.scrollRowToVisible(row)
+                    if let table = table(in: view) {
+                        // The design leaves this heading blank; SwiftUI drops a label set on it.
+                        table.tableColumns[0].headerCell.setAccessibilityLabel(TemporaryCopy.colorColumn)
+                        if let row, row < table.numberOfRows { table.scrollRowToVisible(row) }
                         return
                     }
                     ancestor = view.superview

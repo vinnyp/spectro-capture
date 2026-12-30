@@ -122,3 +122,11 @@ import Testing
     #expect(window.delegate?.windowShouldClose?(window) == false)
     #expect(quits == 1)
 }
+
+@MainActor @Test func aSavedRecordOfNoWindowsIsIgnored() throws {
+    let suite = "saved-windows-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    CaptureApplication.ignoreSavedWindows(in: defaults)
+    #expect(defaults.bool(forKey: "ApplePersistenceIgnoreState"))
+}

@@ -16,7 +16,15 @@ import SystemSeams
                   defaults: .standard)
     }
 
+    /// macOS can hold a saved record of "no windows" and restore it, so the app opens to nothing.
+    /// Seen on macOS 27; `NSQuitAlwaysKeepsWindows` and SwiftUI's launch and restoration modifiers did
+    /// not help. There is one window and nothing to restore, so the record is ignored.
+    static func ignoreSavedWindows(in defaults: UserDefaults) {
+        defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
+    }
+
     public init(home: URL, support: URL, defaults: UserDefaults) {
+        Self.ignoreSavedWindows(in: .standard)
         stream = EngineStream { CaptureEngine.demo(listener: $0) }
         sleep = SystemSleepObserver()
         model = CaptureModel(stream: stream, facts: SystemMachineFacts(), cues: SystemCuePlayer(),

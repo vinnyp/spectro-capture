@@ -14,6 +14,10 @@ public enum TemporaryCopy {
     public static let storageLow = "Disk space is getting low on the drive holding your collection."
     public static let rejected = "Wait for this scan to finish."
     public static let stopped = "Capture paused."
+    // Names VoiceOver reads for areas that have no visible title.
+    public static let captureArea = "Current swatch"
+    public static let swatchTable = "Swatches"
+    public static let colorColumn = "Colour"
     public static let noCollection = "This file has no collections yet"
     public static let quitting = "Quitting"
     public static let quitWaiting = "Waiting for the save before quitting."

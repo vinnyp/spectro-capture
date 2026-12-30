@@ -95,7 +95,7 @@ public struct CaptureRootView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .focused($sidebarFocused).focusEffectDisabled().designFocusRing(sidebarFocused, onDrawer: true)
-            .accessibilityIdentifier("collections")
+            .accessibilityLabel("Collections").accessibilityIdentifier("collections")
         }
         .foregroundStyle(DesignTokens.color("on-drawer", scheme))
         .frame(width: 220)
@@ -137,7 +137,7 @@ public struct CaptureRootView: View {
                 notice(message) {
                     Button(Copy.done) { model.closeFinished(); tableFocused = true }
                         .buttonStyle(DesignButtonStyle(.primary))
-                }.accessibilityElement(children: .contain).accessibilityIdentifier("finished")
+                }.accessibilityElement(children: .contain).accessibilityLabel(message.headline).accessibilityIdentifier("finished")
             } else if model.scanAvailable, let row = model.currentRow {
                 HStack(alignment: .bottom, spacing: 24) {
                     SwatchTag(code: row.code, name: row.name ?? "", total: Int(model.needed),
@@ -165,7 +165,7 @@ public struct CaptureRootView: View {
                     }.foregroundStyle(DesignTokens.color("ink-2", scheme))
                 }
             }
-            if model.demoInUse { SimulatedIndicator().accessibilityElement(children: .contain).accessibilityIdentifier("simulated") }
+            if model.demoInUse { SimulatedIndicator().accessibilityIdentifier("simulated") }
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 260, alignment: .leading)
@@ -176,6 +176,7 @@ public struct CaptureRootView: View {
         // A click anywhere here, the tag included, brings the scan key back.
         .simultaneousGesture(TapGesture().onEnded { if model.scanAvailable { captureFocused = true } })
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(TemporaryCopy.captureArea)
         .accessibilityIdentifier("capture-area")
         .padding(.horizontal, 24).padding(.bottom, 24)
     }
