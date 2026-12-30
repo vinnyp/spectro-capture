@@ -69,6 +69,15 @@ fn crash_child() {
         ));
         return;
     }
+    if target.starts_with("Create") {
+        set_step_observer(Some(Box::new(move |step| {
+            if format!("{step:?}") == target {
+                ready();
+            }
+        })));
+        let _ = Writer::create_with_lock(&path, &lock);
+        panic!("target step was not reached");
+    }
     let (mut writer, input) = seed(&path, &lock);
     if target == "owner" {
         ready();
@@ -225,4 +234,23 @@ fn second_process_is_refused_until_owner_dies() {
     assert!(status.success());
     drop(first);
     verify(d.path(), false);
+}
+
+#[test]
+fn a_kill_during_creation_leaves_no_file_or_a_whole_one() {
+    for (step, published) in [
+        (SaveStep::CreateBuilt, false),
+        (SaveStep::CreatePublished, true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (path, lock) = (d.path().join("data"), d.path().join("owner"));
+        drop(child(d.path(), &format!("{step:?}")));
+        assert_eq!(path.exists(), published, "{step:?}");
+        let mut w = if published {
+            Writer::open(&path, &lock).unwrap()
+        } else {
+            Writer::create_with_lock(&path, &lock).unwrap()
+        };
+        w.create_collection("Synthetic", &rows(), T).unwrap();
+    }
 }

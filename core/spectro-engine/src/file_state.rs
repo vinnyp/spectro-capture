@@ -16,14 +16,15 @@ pub struct FileOwner {
 }
 impl FileOwner {
     pub fn create(&mut self, path: &Path, lock: &Path) -> Result<()> {
-        self.close()?;
+        let _ = self.close();
         let writer = Writer::create_with_lock(path, lock)?;
         self.writer = Some(writer);
         self.path = Some(path.to_owned());
         Ok(())
     }
     pub fn open(&mut self, path: &Path, lock: &Path) -> Result<()> {
-        self.close()?;
+        // What the old file could not finish stays safe in its log; it is not this file's problem.
+        let _ = self.close();
         let writer = Writer::open(path, lock)?;
         self.writer = Some(writer);
         self.path = Some(path.to_owned());

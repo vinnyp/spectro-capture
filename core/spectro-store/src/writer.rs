@@ -93,6 +93,8 @@ pub enum SaveStep {
     Completion,
     BeforeCommit,
     AfterCommit,
+    CreateBuilt,
+    CreatePublished,
     CheckpointStart,
     CheckpointCopied,
     CheckpointTruncated,
@@ -143,7 +145,11 @@ impl Writer {
         Self::create_inner(path, false, owner).map_err(crate::open::create_error)
     }
     pub fn open(path: &Path, lock: &Path) -> Result<Self> {
-        let owner = ownership(lock, path)?;
+        Self::open_owned(path, ownership(lock, path)?)
+    }
+    fn open_owned(path: &Path, owner: std::fs::File) -> Result<Self> {
+        // SQLite keeps the log beside a link's target, so every check must look there.
+        let path = &path.canonicalize()?;
         let m = std::fs::metadata(path)?;
         if !m.is_file() {
             return Err(Error::NotOurs);
@@ -154,6 +160,7 @@ impl Writer {
             .open(path)?;
         let identity = Arc::new(FileIdentity::new(path, file, owner)?);
         crate::open::validate(&identity)?;
+        identity.record_log_owner()?;
         identity.check()?;
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         identity.check()?;
@@ -184,7 +191,12 @@ impl Writer {
             )
             .optional()?;
         if let Some((id, elapsed, guard)) = active {
-            writer.interrupt_session(id, elapsed, guard)?;
+            writer
+                .interrupt_session(id, elapsed, guard)
+                .map_err(|e| match e {
+                    Error::Commit { source, .. } => source.into(),
+                    other => other,
+                })?;
         }
         Ok(writer)
     }
@@ -241,88 +253,33 @@ impl Writer {
     pub fn create_refusing_schema(path: &Path, lock: &Path) -> Result<Self> {
         Self::create_inner(path, true, ownership(lock, path)?)
     }
-    fn create_inner(path: &Path, _refuse_schema: bool, owner: std::fs::File) -> Result<Self> {
-        let sidecars = ["-wal", "-shm"].map(|suffix| {
-            let mut name = path.as_os_str().to_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        });
-        if sidecars.iter().any(|p| p.exists()) {
-            return Err(Error::FileExists);
-        }
-        let reservation = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::FileExists
-                } else {
-                    e.into()
-                }
-            })?;
-        let identity = Arc::new(FileIdentity::new(path, reservation, owner)?);
-        let result = (|| {
-            let mut connection =
-                Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            identity.check()?;
-            configure(&connection)?;
-            identity.check()?;
-            let tx =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", DEVELOPMENT_VERSION)?;
-            if tx.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))?
-                != APPLICATION_ID
-            {
-                return Err(Error::SettingMismatch("application_id"));
-            }
-            if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?
-                != DEVELOPMENT_VERSION
-            {
-                return Err(Error::SettingMismatch("user_version"));
-            }
-            tx.execute_batch(SCHEMA)?;
-            tx.execute(
-                "INSERT INTO comparison_data(id,unicode_version) VALUES(1,?1)",
-                [UNICODE_VERSION],
-            )?;
-            #[cfg(feature = "test-controls")]
-            if _refuse_schema {
-                return Err(Error::InvalidSet("injected schema failure"));
-            }
-            commit(tx, &identity, "comparison_data", 1)?;
-            // Publish the development header in the main file before a crash can leave only WAL.
-            connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-            Ok(Self {
-                connection: WriterConnection::new(connection, identity.clone()),
-                path: path.to_owned(),
-                identity: identity.clone(),
-                lock_retry_window: std::cell::Cell::new(crate::LOCK_RETRY_WINDOW),
-                #[cfg(feature = "test-controls")]
-                fail_at: None,
-                #[cfg(feature = "test-controls")]
-                commit_fault: None,
-            })
-        })();
-        if result.is_err() {
-            identity.check()?;
-            // These paths were absent before the exclusive reservation, and SQLite is closed.
-            for p in sidecars.iter().chain(std::iter::once(&path.to_owned())) {
-                match std::fs::remove_file(p) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(Error::Io(e)),
-                }
+    /// Build the file out of sight and publish it whole, so a crash never leaves a
+    /// half-made file holding the name the user chose.
+    fn create_inner(path: &Path, refuse_schema: bool, owner: std::fs::File) -> Result<Self> {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let parent = parent.canonicalize()?;
+        let path = parent.join(path.file_name().ok_or(Error::Missing)?);
+        // A log already there would be replayed onto the new file.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            if std::fs::symlink_metadata(sidecar(&path, suffix)).is_ok() {
+                return Err(Error::FileExists);
             }
         }
-        match result {
-            Err(Error::Commit { source, .. }) => Err(Error::Commit {
-                outcome: CommitOutcome::NotSaved,
-                source,
-            }),
-            other => other,
-        }
+        let workspace = tempfile::Builder::new()
+            .prefix(".spectrocapture-new-")
+            .tempdir_in(&parent)?;
+        let built = workspace.path().join("file");
+        build(&built, refuse_schema)?;
+        std::fs::File::open(&built)?.sync_all()?;
+        observe(SaveStep::CreateBuilt);
+        publish(&built, &path)?;
+        // The new name must survive power loss too. Not every volume can do this.
+        let _ = std::fs::File::open(&parent).and_then(|d| d.sync_all());
+        observe(SaveStep::CreatePublished);
+        Self::open_owned(&path, owner)
     }
     pub fn reader(&self) -> Result<Reader> {
         Reader::connect(self.identity.clone())
@@ -395,19 +352,20 @@ impl Writer {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         self.identity.check()?;
-        if let Some((id, owner)) = tx
-            .query_row(
-                "SELECT id,collection_id FROM session WHERE status='active'",
-                [],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .optional()?
-        {
-            if owner != collection_id {
+        let active: Option<i64> = tx
+            .query_row("SELECT id FROM session WHERE status='active'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(id) = active {
+            let session = crate::reader::read_session(&tx, id)?;
+            if session.collection_id != collection_id {
                 return Err(Error::ActiveSessionElsewhere);
             }
-            drop(tx);
-            return self.reader()?.session(id);
+            if session.device != *device {
+                return Err(Error::SessionDeviceDiffers);
+            }
+            return Ok(session);
         }
         if !matches!(device.kind.as_str(), "live" | "simulated")
             || device.model.is_none()
@@ -427,8 +385,9 @@ impl Writer {
         tx.execute("INSERT INTO session(collection_id,status,previous_session_id,samples_per_row,scan_mode,device_kind,device_model,device_serial,device_firmware,started_at) VALUES(?1,'active',?2,?3,?4,?5,?6,?7,?8,?9)",
             params![collection_id,previous,samples,mode,device.kind,device.model,device.serial,device.firmware,at])?;
         let id = tx.last_insert_rowid();
+        let session = crate::reader::read_session(&tx, id)?;
         commit(tx, &self.identity, "session", id)?;
-        self.reader()?.session(id)
+        Ok(session)
     }
     /// U8 calls this for an active session discovered after an interruption.
     pub fn interrupt_session(&mut self, id: i64, elapsed_ms: i64, guard_count: i64) -> Result<()> {
@@ -450,8 +409,7 @@ impl Writer {
                     {
                         CommitOutcome::Saved
                     }
-                    Ok(s) if s.status == SessionStatus::Active => CommitOutcome::NotSaved,
-                    _ => CommitOutcome::Unknown,
+                    _ => unseen(&source),
                 };
                 if self.identity.check().is_err() {
                     return Err(Error::FileMovedDuringCommit);
@@ -583,6 +541,52 @@ impl Writer {
         Ok(id)
     }
 }
+fn build(path: &Path, _refuse_schema: bool) -> Result<()> {
+    let mut connection = Connection::open(path)?;
+    configure(&connection)?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+    tx.pragma_update(None, "user_version", DEVELOPMENT_VERSION)?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute(
+        "INSERT INTO comparison_data(id,unicode_version) VALUES(1,?1)",
+        [UNICODE_VERSION],
+    )?;
+    #[cfg(feature = "test-controls")]
+    if _refuse_schema {
+        return Err(Error::InvalidSet("injected schema failure"));
+    }
+    tx.commit()?;
+    let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if busy != 0 {
+        return Err(Error::Busy);
+    }
+    connection.close().map_err(|(_, e)| e.into())
+}
+/// Never replaces a file that appeared in the meantime.
+fn publish(built: &Path, path: &Path) -> Result<()> {
+    let taken = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => Error::FileExists,
+        _ => e.into(),
+    };
+    match tempfile::TempPath::try_from_path(built)?.persist_noclobber(path) {
+        Ok(()) => Ok(()),
+        // exFAT and some network volumes cannot rename without replacing. Hold the
+        // name with an empty file of our own, then replace exactly that.
+        Err(e) if e.error.kind() == std::io::ErrorKind::Unsupported => {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(taken)?;
+            std::fs::rename(&e.path, path).map_err(|error| {
+                let _ = std::fs::remove_file(path);
+                error.into()
+            })
+        }
+        Err(e) => Err(taken(e.error)),
+    }
+}
 fn commit(tx: Transaction<'_>, identity: &Arc<FileIdentity>, table: &str, id: i64) -> Result<()> {
     // A failed COMMIT can already be durable. Query through an independent reader,
     // after the transaction has closed, before choosing a reported outcome.
@@ -592,6 +596,14 @@ fn commit(tx: Transaction<'_>, identity: &Arc<FileIdentity>, table: &str, id: i6
             identity.check().map_err(|_| Error::CommittedFileMoved)
         }
         Err(source) => Err(commit_error(identity, table, id, source)),
+    }
+}
+/// A failed sync can leave a complete commit in the log that no live reader sees, and
+/// recovery after a crash would bring it back. Only a commit refused at the lock wrote nothing.
+fn unseen(source: &rusqlite::Error) -> CommitOutcome {
+    match source.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => CommitOutcome::NotSaved,
+        _ => CommitOutcome::Unknown,
     }
 }
 fn commit_error(
@@ -606,8 +618,7 @@ fn commit_error(
     }
     let outcome = match Reader::connect(identity.clone()).and_then(|r| r.exists(table, id)) {
         Ok(true) => CommitOutcome::Saved,
-        Ok(false) => CommitOutcome::NotSaved,
-        Err(_) => CommitOutcome::Unknown,
+        _ => unseen(&source),
     };
     if identity.check().is_err() {
         return Error::FileMovedDuringCommit;
@@ -748,6 +759,23 @@ mod tests {
             Error::FileMovedDuringCommit
         ));
         assert!(!path.exists());
+    }
+    #[test]
+    fn a_commit_no_reader_sees_is_only_called_unsaved_when_nothing_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let w =
+            Writer::create_with_lock(&dir.path().join("data"), &dir.path().join("owner")).unwrap();
+        for (code, expected) in [
+            (rusqlite::ffi::SQLITE_BUSY, CommitOutcome::NotSaved),
+            (rusqlite::ffi::SQLITE_FULL, CommitOutcome::Unknown),
+            (rusqlite::ffi::SQLITE_IOERR_FSYNC, CommitOutcome::Unknown),
+        ] {
+            let source = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            assert!(matches!(
+                commit_error(&w.identity, "reading", 1, source),
+                Error::Commit { outcome, .. } if outcome == expected
+            ));
+        }
     }
     #[test]
     fn wrong_writer_settings_are_named_and_refused() {

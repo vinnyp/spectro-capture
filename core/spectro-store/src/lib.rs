@@ -36,6 +36,9 @@ pub enum Error {
     LockedByAnotherApp,
     /// The ownership lock itself could not be made; says nothing about the data file.
     LockUnavailable(std::io::Error),
+    /// A log was left by a different file at this path. Replaying it would overwrite this one.
+    LogFromAnotherFile,
+    SessionDeviceDiffers,
     Busy,
     IoFailure,
     FileMoved,

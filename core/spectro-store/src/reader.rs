@@ -131,7 +131,7 @@ impl Reader {
         Ok(all)
     }
 }
-fn read_session(c: &Connection, id: i64) -> Result<Session> {
+pub(crate) fn read_session(c: &Connection, id: i64) -> Result<Session> {
     Ok(c.query_row("SELECT id,collection_id,previous_session_id,status,samples_per_row,scan_mode,device_kind,device_model,device_serial,device_firmware,started_at,ended_at,elapsed_ms,guard_count FROM session WHERE id=?1",[id],|r|Ok(Session {
         id:r.get(0)?,collection_id:r.get(1)?,previous_session_id:r.get(2)?,status:match r.get::<_,String>(3)?.as_str(){"active"=>SessionStatus::Active,"interrupted"=>SessionStatus::Interrupted,"ended"=>SessionStatus::Ended,_=>SessionStatus::Complete},
         samples_per_row:r.get(4)?,scan_mode:r.get(5)?,device:DeviceSnapshot {kind:r.get(6)?,model:r.get(7)?,serial:r.get(8)?,firmware:r.get(9)?},started_at:r.get(10)?,ended_at:r.get(11)?,elapsed_ms:r.get(12)?,guard_count:r.get(13)?,

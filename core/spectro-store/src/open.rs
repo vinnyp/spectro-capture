@@ -66,23 +66,28 @@ pub(crate) fn validate(identity: &FileIdentity) -> Result<()> {
     }
     // Development files are never upgraded. A version bump committed only in the
     // log must be refused too, and merely opening the original could change it.
-    let wal = sidecar(&identity.path, "-wal");
-    match std::fs::metadata(&wal) {
-        Ok(m) if m.len() > 0 => {}
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        // No log to replay: check in place. `immutable` takes no locks and
-        // creates nothing beside the file, so a large file is never copied.
-        _ => {
-            let c = Connection::open_with_flags(
-                immutable_uri(&identity.path),
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-            )?;
-            check_file(&c)?;
-            drop(c);
-            return identity.check();
+    // Another tool may have left a rollback journal, which needs replaying as well.
+    let mut leftovers = Vec::new();
+    for suffix in ["-wal", "-journal"] {
+        match std::fs::metadata(sidecar(&identity.path, suffix)) {
+            Ok(m) if m.len() > 0 => leftovers.push(suffix),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
     }
-    // A log was left by a crash. SQLite sees only a private copy until checks pass.
+    if leftovers.is_empty() {
+        // Check in place. `immutable` takes no locks and creates nothing beside
+        // the file, so a large file is never copied.
+        let c = Connection::open_with_flags(
+            immutable_uri(&identity.path),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        check_file(&c)?;
+        drop(c);
+        return identity.check();
+    }
+    identity.check_log_owner()?;
+    // A crash left this. SQLite sees only a private copy until checks pass.
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("check");
     handle.seek(SeekFrom::Start(0))?;
@@ -90,15 +95,11 @@ pub(crate) fn validate(identity: &FileIdentity) -> Result<()> {
     std::io::copy(&mut handle, &mut copy)?;
     copy.flush()?;
     drop(copy);
-    match File::open(&wal) {
-        Ok(mut wal) => {
-            let mut out = File::create(sidecar(&path, "-wal"))?;
-            std::io::copy(&mut wal, &mut out)?;
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    for suffix in leftovers {
+        let mut from = File::open(sidecar(&identity.path, suffix))?;
+        std::io::copy(&mut from, &mut File::create(sidecar(&path, suffix))?)?;
     }
-    let c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     check_file(&c)?;
     identity.check()
 }
@@ -124,7 +125,15 @@ fn check_file(c: &Connection) -> Result<()> {
         return Err(Error::NewerFormat);
     }
     check_schema(c)?;
-    check_content(c)
+    check_content(c)?;
+    // Comparison keys made under other Unicode rules cannot be mixed with this build's.
+    let unicode: String = c.query_row("SELECT unicode_version FROM comparison_data", [], |r| {
+        r.get(0)
+    })?;
+    if unicode != spectro_catalog::UNICODE_VERSION {
+        return Err(Error::NewerFormat);
+    }
+    Ok(())
 }
 
 /// Every table, index and trigger is present with the text this build creates.
@@ -132,11 +141,18 @@ pub(crate) fn check_schema(c: &Connection) -> Result<()> {
     let expected = Connection::open_in_memory()?;
     expected.execute_batch(SCHEMA)?;
     let objects = |c: &Connection| -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
-        c.prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name")?
+        c.prepare("SELECT type,name,sql FROM sqlite_schema")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     };
-    if objects(c)? != objects(&expected)? {
+    let (found, expected) = (objects(c)?, objects(&expected)?);
+    // Another tool may add an index, a view or ANALYZE's statistics without harm.
+    // A trigger of its own could change what a save writes.
+    if expected.iter().any(|o| !found.contains(o))
+        || found
+            .iter()
+            .any(|o| o.0 == "trigger" && !expected.contains(o))
+    {
         return Err(Error::Damaged);
     }
     Ok(())

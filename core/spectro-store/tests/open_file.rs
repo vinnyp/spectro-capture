@@ -287,11 +287,7 @@ fn rename_during_save_and_after_commit_never_report_normal_success() {
         })));
         let result = w.save_set(&reading(items[1], s), 2);
         set_step_observer(None);
-        if step == SaveStep::AfterCommit {
-            assert!(matches!(result, Err(Error::CommittedFileMoved)));
-        } else {
-            assert!(result.is_err());
-        }
+        assert!(matches!(result, Err(Error::CommittedFileMoved)));
         assert!(matches!(
             w.create_collection("later", &[], T),
             Err(Error::FileMoved)
@@ -463,4 +459,186 @@ fn names_with_uri_characters_open_the_right_file() {
     assert!(matches!(Writer::open(&p, &lock), Err(Error::NewerFormat)));
     std::fs::write(&p, before).unwrap();
     Writer::open(&p, &lock).unwrap();
+}
+
+#[test]
+fn a_link_to_the_file_gets_every_check_the_file_does() {
+    let d = tempfile::tempdir().unwrap();
+    let (real, away) = (d.path().join("real"), d.path().join("away"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir(&away).unwrap();
+    let p = real.join("data");
+    let link = away.join("link");
+    let lock = d.path().join("owner");
+    std::os::unix::fs::symlink(&p, &link).unwrap();
+    assert!(matches!(Writer::open(&link, &lock), Err(Error::Missing)));
+    assert!(!p.exists());
+    drop(Writer::create_with_lock(&p, &lock).unwrap());
+    Writer::open(&link, &lock).unwrap().close().unwrap();
+    // A version change that exists only in the log beside the real file.
+    let external = rusqlite::Connection::open(&p).unwrap();
+    external
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    external.pragma_update(None, "user_version", 7).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    assert!(matches!(
+        Writer::open(&link, &lock),
+        Err(Error::NewerFormat)
+    ));
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1);
+}
+
+#[test]
+fn a_log_left_by_a_replaced_file_never_overwrites_its_replacement() {
+    let (d, mut w, _, items, s) = setup();
+    let p = d.path().join("test.spectro");
+    let wal = d.path().join("test.spectro-wal");
+    let lock = d.path().join("owner");
+    w.idle().unwrap();
+    let backup = d.path().join("backup");
+    std::fs::copy(&p, &backup).unwrap();
+    w.save_set(&reading(items[0], s), 1).unwrap();
+    // What a crash leaves: the log as it stood, beside a file put back from a backup.
+    let log = std::fs::read(&wal).unwrap();
+    assert!(!log.is_empty());
+    let own = std::fs::read(&p).unwrap();
+    w.close().unwrap();
+    std::fs::write(&p, own).unwrap();
+    std::fs::write(&wal, &log).unwrap();
+    let kept = d.path().join("kept");
+    std::fs::rename(&p, &kept).unwrap();
+    std::fs::rename(&backup, &p).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    assert!(matches!(
+        Writer::open(&p, &lock),
+        Err(Error::LogFromAnotherFile)
+    ));
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+    assert_eq!(std::fs::read(&wal).unwrap(), log);
+    // The file the log does belong to still opens, with the reading the log holds.
+    std::fs::rename(&p, &backup).unwrap();
+    std::fs::rename(&kept, &p).unwrap();
+    let w = Writer::open(&p, &lock).unwrap();
+    assert_eq!(w.reader().unwrap().reading(1).unwrap().item_id, items[0]);
+}
+
+#[test]
+fn being_kept_from_looking_is_not_reported_as_a_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("place");
+    std::fs::create_dir(&dir).unwrap();
+    let mut w = Writer::create_with_lock(&dir.join("data"), &d.path().join("owner")).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = w.create_collection("A", &rows(), T);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(refused, Err(Error::NoPermission)));
+    w.create_collection("A", &rows(), T).unwrap();
+}
+
+#[test]
+fn harmless_additions_open_but_a_foreign_trigger_does_not() {
+    // Another tool may run this; our own code may not, and a scan enforces that.
+    let statistics = ["ANA", "LYZE"].concat();
+    for (sql, opens) in [
+        (statistics.as_str(), true),
+        ("CREATE INDEX mine ON item(name)", true),
+        ("CREATE VIEW mine AS SELECT code FROM item", true),
+        (
+            "CREATE TRIGGER mine AFTER INSERT ON item BEGIN SELECT 1; END",
+            false,
+        ),
+    ] {
+        let (d, w, _, _, _) = setup();
+        w.close().unwrap();
+        let p = d.path().join("test.spectro");
+        rusqlite::Connection::open(&p)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        let result = Writer::open(&p, &d.path().join("owner"));
+        assert_eq!(result.is_ok(), opens, "{sql}");
+    }
+}
+
+#[test]
+fn keys_made_under_other_unicode_rules_are_refused() {
+    let (d, w, _, _, _) = setup();
+    w.close().unwrap();
+    let p = d.path().join("test.spectro");
+    rusqlite::Connection::open(&p)
+        .unwrap()
+        .execute("UPDATE comparison_data SET unicode_version='1.0'", [])
+        .unwrap();
+    assert!(matches!(
+        Writer::open(&p, &d.path().join("owner")),
+        Err(Error::NewerFormat)
+    ));
+}
+
+#[test]
+fn a_session_is_never_handed_to_a_different_device() {
+    let (_d, mut w, c, _, s) = setup();
+    assert_eq!(w.start_session(c, &device(), T).unwrap().id, s);
+    let mut other = device();
+    other.serial = Some("DEMO-0002".into());
+    assert!(matches!(
+        w.start_session(c, &other, T),
+        Err(Error::SessionDeviceDiffers)
+    ));
+}
+
+#[test]
+fn a_file_moved_after_close_keeps_its_log_when_the_last_reader_goes() {
+    let (d, mut w, _, items, s) = setup();
+    let p = d.path().join("test.spectro");
+    let wal = d.path().join("test.spectro-wal");
+    let r = w.reader().unwrap();
+    let blocker = rusqlite::Connection::open(&p).unwrap();
+    blocker
+        .execute_batch("BEGIN; SELECT * FROM collection")
+        .unwrap();
+    w.save_set(&reading(items[0], s), 1).unwrap();
+    w.close().unwrap();
+    blocker.execute_batch("ROLLBACK").unwrap();
+    // Another app that still has the file open must not be the one that empties the log.
+    blocker
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    drop(blocker);
+    let log = std::fs::read(&wal).unwrap();
+    assert!(!log.is_empty());
+    std::fs::rename(&p, d.path().join("moved")).unwrap();
+    drop(r);
+    assert_eq!(std::fs::read(&wal).unwrap(), log);
+    assert!(!p.exists());
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn creating_never_replaces_a_file_that_appears_meanwhile() {
+    use spectro_store::{SaveStep, set_step_observer};
+    let d = tempfile::tempdir().unwrap();
+    let place = d.path().join("place");
+    std::fs::create_dir(&place).unwrap();
+    let p = place.join("data");
+    let other = p.clone();
+    set_step_observer(Some(Box::new(move |at| {
+        if at == SaveStep::CreateBuilt {
+            std::fs::write(&other, b"someone else's").unwrap();
+        }
+    })));
+    let result = Writer::create_with_lock(&p, &d.path().join("owner"));
+    set_step_observer(None);
+    assert!(matches!(
+        result,
+        Err(Error::Create(CreateFailure::NameTaken))
+    ));
+    assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
+    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 1);
 }

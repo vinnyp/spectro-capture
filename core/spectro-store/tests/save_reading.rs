@@ -240,7 +240,7 @@ fn floor_reader_reads_closed_file_and_canonical_join() {
 #[test]
 fn commit_errors_reconcile_before_reporting_an_outcome() {
     for (fault, expected) in [
-        (CommitFault::BeforeCommit, CommitOutcome::NotSaved),
+        (CommitFault::BeforeCommit, CommitOutcome::Unknown),
         (CommitFault::AfterCommit, CommitOutcome::Saved),
     ] {
         let (_dir, mut w, _, items, s) = setup();

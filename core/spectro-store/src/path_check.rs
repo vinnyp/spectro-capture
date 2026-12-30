@@ -1,12 +1,14 @@
 use crate::{Error, Result};
 use std::{
     fs::File,
-    os::unix::fs::MetadataExt,
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// Shared by all connections. Fields drop only after the last connection closes.
+/// Shared by all connections. Fields drop only after the last connection closes, in this
+/// order: the writer's connection, then the long-lived handle, then the ownership lock.
 pub(crate) struct FileIdentity {
     // A closed Writer leaves its connection here until the last reader closes.
     pub deferred_writer: std::sync::Mutex<Option<rusqlite::Connection>>,
@@ -16,7 +18,7 @@ pub(crate) struct FileIdentity {
     pub inode: u64,
     moved: AtomicBool,
     // The caller supplies a per-user location shared by every build.
-    _ownership: File,
+    ownership: File,
 }
 impl FileIdentity {
     pub fn new(path: &Path, file: File, ownership: File) -> Result<Self> {
@@ -28,19 +30,63 @@ impl FileIdentity {
             device: m.dev(),
             inode: m.ino(),
             moved: AtomicBool::new(false),
-            _ownership: ownership,
+            ownership,
         };
         this.check()?;
         Ok(this)
     }
     pub fn check(&self) -> Result<()> {
-        let matches = std::fs::metadata(&self.path)
-            .is_ok_and(|m| m.is_file() && m.dev() == self.device && m.ino() == self.inode);
-        if self.moved.load(Ordering::Acquire) || !matches {
+        if self.moved.load(Ordering::Acquire) {
+            return Err(Error::FileMoved);
+        }
+        let matches = match std::fs::metadata(&self.path) {
+            Ok(m) => m.is_file() && m.dev() == self.device && m.ino() == self.inode,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                false
+            }
+            // Not being allowed to look is not evidence that the file moved.
+            Err(e) => return Err(e.into()),
+        };
+        if !matches {
             self.moved.store(true, Ordering::Release);
             return Err(Error::FileMoved);
         }
         Ok(())
+    }
+    /// A log is matched to its file by name alone, so SQLite would replay one left by a
+    /// replaced file onto its replacement. The ownership file remembers whose log it is,
+    /// until ADR-0003 §5's full record exists. The device number changes between mounts.
+    pub fn check_log_owner(&self) -> Result<()> {
+        let mut record = String::new();
+        let mut file = &self.ownership;
+        file.seek(SeekFrom::Start(0))?;
+        if file.read_to_string(&mut record).is_err() {
+            return Ok(());
+        }
+        match record.trim_end().split_once(' ') {
+            Some((inode, path))
+                if path == self.recorded_path() && inode != self.inode.to_string() =>
+            {
+                Err(Error::LogFromAnotherFile)
+            }
+            _ => Ok(()),
+        }
+    }
+    pub fn record_log_owner(&self) -> Result<()> {
+        let mut file = &self.ownership;
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        writeln!(file, "{} {}", self.inode, self.recorded_path())?;
+        Ok(file.sync_all()?)
+    }
+    fn recorded_path(&self) -> String {
+        let bytes = self.path.as_os_str().as_bytes();
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
@@ -71,22 +117,5 @@ pub(crate) fn ownership(path: &Path, database: &Path) -> Result<File> {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::LockedByAnotherApp),
         Err(std::fs::TryLockError::Error(e)) => Err(Error::LockUnavailable(e)),
-    }
-}
-
-impl Drop for FileIdentity {
-    fn drop(&mut self) {
-        // The path can move after Writer::close while readers still exist. Never
-        // let SQLite checkpoint on the final close in that case.
-        if self.check().is_err()
-            && let Some(c) = self.deferred_writer.get_mut().unwrap().as_ref()
-        {
-            let _ = c.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            );
-        }
-        // Field order closes deferred_writer before the long-lived main handle
-        // and ownership lock. No connection can outlive that handle.
     }
 }
