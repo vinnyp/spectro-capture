@@ -66,7 +66,8 @@ use std::{
     sync::{Arc, mpsc},
     time::Duration,
 };
-const GUARD: Duration = Duration::from_secs(3);
+/// Only bounds a hang. Must outlast the 2 s a save keeps retrying a locked file.
+const GUARD: Duration = Duration::from_secs(20);
 struct Events(mpsc::Sender<EngineEvent>);
 impl EngineSink for Events {
     fn on_event(&self, e: EngineEvent) {
