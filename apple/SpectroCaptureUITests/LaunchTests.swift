@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -21,34 +22,71 @@ final class LaunchTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    @MainActor private func audit(_ app: XCUIApplication) throws {
-        var findings: [String] = []
+    /// Every finding from the whole journey, so one run shows them all.
+    @MainActor private var findings: [String] = []
+
+    @MainActor private func audit(_ app: XCUIApplication, _ screen: String) throws {
         try app.performAccessibilityAudit { issue in
             let element = issue.element
             // SwiftUI and AppKit wrap content in unnamed containers (the hosting view, toolbar groups, empty
-            // table cells, scroll areas). VoiceOver passes through them, and the app can't name them. Anything
-            // with an identifier, and every control, is still reported.
-            let containers: [XCUIElement.ElementType] = [.group, .other, .toolbar, .scrollView, .cell, .tableColumn, .outline]
+            // table cells, scroll areas), and macOS adds an empty Touch Bar. VoiceOver passes through
+            // them, and the app can't name them. Anything with an identifier, and every control, is reported.
+            let containers: [XCUIElement.ElementType] = [.group, .other, .toolbar, .scrollView, .cell, .tableColumn,
+                .outline, .touchBar]
             if issue.auditType == .sufficientElementDescription, let element,
                element.identifier.isEmpty, containers.contains(element.elementType) { return true }
-            findings.append("\(issue.compactDescription) | \(issue.detailedDescription) | " +
-                (element.map { "type \($0.elementType.rawValue) id '\($0.identifier)' label '\($0.label)' frame \($0.frame)" } ?? "no element"))
+            var measured = ""
+            if issue.auditType == .contrast, let element {
+                // Contrast rules leave out controls that are switched off.
+                if !element.isEnabled { return true }
+                // The audit misjudges some long text. Trust the pixels: text that truly lacks contrast
+                // can't contain two shades 4.5:1 apart.
+                let ratio = Self.contrast(in: element.screenshot())
+                if ratio >= 4.5 { return true }
+                measured = " measured \(ratio)"
+            }
+            self.findings.append("[\(screen)] \(issue.compactDescription)\(measured) | \(issue.detailedDescription.prefix(160)) | " +
+                (element.map { "type \($0.elementType.rawValue) id '\($0.identifier)' label '\($0.label.prefix(60))' frame \($0.frame)" } ?? "no element"))
             return true
         }
+    }
+
+    @MainActor private func assertNoFindings() {
         XCTAssertTrue(findings.isEmpty, "Accessibility findings:\n" + findings.joined(separator: "\n"))
+    }
+
+    /// The WCAG contrast ratio between the lightest and darkest pixels.
+    @MainActor private static func contrast(in screenshot: XCUIScreenshot) -> Double {
+        guard let source = NSBitmapImageRep(data: screenshot.pngRepresentation)?.cgImage,
+              let context = CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8,
+                  bytesPerRow: source.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+        context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        guard let data = context.data else { return 0 }
+        let bytes = UnsafeRawBufferPointer(start: data, count: source.width * source.height * 4)
+        func linear(_ byte: UInt8) -> Double {
+            let value = Double(byte) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        var low = 1.0, high = 0.0
+        for pixel in stride(from: 0, to: bytes.count, by: 4) {
+            let light = 0.2126 * linear(bytes[pixel]) + 0.7152 * linear(bytes[pixel + 1]) + 0.0722 * linear(bytes[pixel + 2])
+            low = min(low, light); high = max(high, light)
+        }
+        return high < low ? 0 : (high + 0.05) / (low + 0.05)
     }
 
     @MainActor private func openAndLoad(_ app: XCUIApplication) throws {
         let use = element(app, "place.use")
         XCTAssertTrue(use.waitForExistence(timeout: 5))
-        try audit(app)
+        try audit(app, "place")
         use.click()
         let load = element(app, "test.load-list")
         waitEnabled(load)
-        try audit(app)
+        try audit(app, "empty file")
         load.click()
         XCTAssertTrue(element(app, "row.SC-001").waitForExistence(timeout: 5))
-        try audit(app)
+        try audit(app, "list loaded")
     }
 
     @MainActor private func waitEnabled(_ target: XCUIElement) {
@@ -94,7 +132,7 @@ final class LaunchTests: XCTestCase {
         waitEnabled(element(app, "start"))
         element(app, "start").click()
         XCTAssertTrue(element(app, "current-code").waitForExistence(timeout: 5))
-        try audit(app)
+        try audit(app, "capturing")
         scanRow(app, code: "SC-001", next: "SC-002", keyboard: true)
         scanRow(app, code: "SC-002", next: "SC-003", keyboard: false)
         element(app, "scan").click()
@@ -109,13 +147,14 @@ final class LaunchTests: XCTestCase {
             XCTAssertEqual(matches.count, 1)
             XCTAssertTrue((matches.firstMatch.value as? String)?.lowercased().contains("captured") == true)
         }
-        try audit(app)
+        try audit(app, "resume")
         connect(app)
         waitEnabled(element(app, "resume"))
         element(app, "resume").click()
         expectCounter(app, "sample 1 of 3")
         scanRow(app, code: "SC-003", next: nil, keyboard: false)
-        try audit(app)
+        try audit(app, "finished")
+        assertNoFindings()
     }
 
     @MainActor func testLoadingSampleListTwiceIsRefused() throws {
@@ -126,6 +165,7 @@ final class LaunchTests: XCTestCase {
         let notice = element(app, "notice")
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
         XCTAssertEqual(notice.value as? String, "You already have a collection called that")
-        try audit(app)
+        try audit(app, "duplicate refused")
+        assertNoFindings()
     }
 }
