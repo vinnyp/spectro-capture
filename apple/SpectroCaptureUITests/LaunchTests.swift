@@ -35,8 +35,12 @@ final class LaunchTests: XCTestCase {
                 .outline, .touchBar]
             if issue.auditType == .sufficientElementDescription, let element,
                element.identifier.isEmpty, containers.contains(element.elementType) { return true }
+            // On macOS 15 the audit also reports the group macOS puts inside the window's zoom button.
+            if issue.auditType == .parentChild, let element,
+               element.identifier.isEmpty, element.elementType == .group { return true }
             // SwiftUI's Menu offers the standard Press action, which opens it, but the audit doesn't see it.
-            if issue.auditType == .action, let element, element.elementType == .menuButton,
+            // It is a menu button on current macOS and a pop-up button on macOS 15.
+            if issue.auditType == .action, let element, [.menuButton, .popUpButton].contains(element.elementType),
                element.identifier == "device.menu" { return true }
             var measured = ""
             if issue.auditType == .contrast, let element {
@@ -103,9 +107,13 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 20), .completed)
     }
 
-    @MainActor private func expectCounter(_ app: XCUIApplication, _ expected: String) {
+    @MainActor private func counterReads(_ app: XCUIApplication, _ expected: String) -> Bool {
         let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expected), object: element(app, "counter"))
-        XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 20), .completed)
+        return XCTWaiter.wait(for: [matches], timeout: 20) == .completed
+    }
+
+    @MainActor private func expectCounter(_ app: XCUIApplication, _ expected: String) {
+        XCTAssertTrue(counterReads(app, expected), "The counter never read \(expected)")
     }
 
     @MainActor private func connect(_ app: XCUIApplication) {
@@ -119,7 +127,16 @@ final class LaunchTests: XCTestCase {
         for sample in 1...3 {
             expectCounter(app, "sample \(sample) of 3")
             // Starting a session puts the keyboard on the capture area.
-            if keyboard { app.typeKey(.return, modifierFlags: []) } else { element(app, "scan").click() }
+            if keyboard {
+                app.typeKey(.return, modifierFlags: [])
+                if sample == 1, !counterReads(app, "sample 2 of 3") {
+                    element(app, "current-code").click()
+                    app.typeKey(.return, modifierFlags: [])
+                    XCTFail("Return did not scan. After a click in the capture area it " +
+                        (counterReads(app, "sample 2 of 3") ? "did, so the area had no focus" : "still did not"))
+                    return
+                }
+            } else { element(app, "scan").click() }
         }
         if let next { expectValue(element(app, "current-code"), next) }
         else { XCTAssertTrue(element(app, "finished").waitForExistence(timeout: 20)) }

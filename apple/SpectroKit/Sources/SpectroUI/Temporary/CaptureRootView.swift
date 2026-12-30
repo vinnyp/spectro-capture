@@ -47,7 +47,10 @@ public struct CaptureRootView: View {
                             Button(Copy.demoName, action: model.connectDemo)
                                 .accessibilityIdentifier("device.demo")
                             Text(Copy.demoHelper)
-                        } label: { Text(model.demoInUse ? "Demo Device" : Copy.deviceE35.actions) }
+                        } label: { Text(deviceTitle) }
+                        // On macOS 15 the menu would fill the row, and VoiceOver would have no name for it.
+                        .fixedSize()
+                        .accessibilityLabel(deviceTitle)
                         .accessibilityIdentifier("device.menu")
                         .disabled(model.state != .ready && model.state != .blocked)
                     }.padding(24)
@@ -68,8 +71,8 @@ public struct CaptureRootView: View {
             window = value
             display = DisplayGamutObserver(window: value)
         })
-        .onAppear { captureFocused = model.scanAvailable }
-        .onChange(of: model.scanAvailable) { _, scanning in captureFocused = scanning }
+        .onAppear { focusCapture() }
+        .onChange(of: model.scanAvailable) { focusCapture() }
         .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 
@@ -207,12 +210,21 @@ public struct CaptureRootView: View {
         }
     }
 
+    private var deviceTitle: String { model.demoInUse ? "Demo Device" : Copy.deviceE35.actions }
+
     private var position: String {
         let index = model.rows.firstIndex { $0.id == model.currentRowID }.map { $0 + 1 } ?? 0
         return "row \(index) of \(model.rows.count)"
     }
 
     private func scan() { model.press(); captureFocused = true }
+
+    /// The capture area can take the keyboard only once it has been drawn as focusable. macOS 15 drops a
+    /// request made in the same update, and Return then does nothing, so the request waits a turn.
+    private func focusCapture() {
+        guard model.scanAvailable else { captureFocused = false; return }
+        Task { captureFocused = model.scanAvailable }
+    }
 
     private func startButton(resume: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
