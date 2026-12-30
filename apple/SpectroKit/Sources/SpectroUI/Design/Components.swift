@@ -99,9 +99,9 @@ public struct SwatchTag: View {
                 .overlay(Circle().strokeBorder(DesignTokens.color("action", scheme), lineWidth: 4))
                 .frame(width: 28, height: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(code).designText("scan-code")
+                Text(code).designText("scan-code").accessibilityIdentifier("current-code")
                 Text(name).designText("scan-name").padding(.top, DesignTokens.spacing["space-1"]!)
-                SampleCounter(total: total, accepted: accepted, activity: activity).padding(.top, DesignTokens.spacing["space-4"]!)
+                SampleCounter(total: total, accepted: accepted, activity: activity).accessibilityIdentifier("counter").padding(.top, DesignTokens.spacing["space-4"]!)
             }
             Spacer(minLength: 0)
         }.padding(EdgeInsets(top: 26, leading: 20, bottom: 24, trailing: 32)).foregroundStyle(DesignTokens.color("ink", scheme))

@@ -10,6 +10,8 @@ public enum TemporaryCopy {
     public static let scanning = "Scanning"
     public static let authorizationBlocked = "Authorization is blocking capture. Check again before starting."
     public static let mutedAudio = "Sound output is muted. Turn up the volume to hear capture cues."
+    public static let batteryLow = "The device's battery is getting low."
+    public static let storageLow = "Disk space is getting low on the drive holding your collection."
     public static let rejected = "Wait for this scan to finish."
     public static let stopped = "Capture paused."
     public static let quitWaiting = "Waiting for the save before quitting."

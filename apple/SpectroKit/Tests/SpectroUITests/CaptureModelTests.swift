@@ -591,3 +591,12 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: [done]))
     #expect(h.engine.calls.last == "load:1")
 }
+
+@MainActor @Test func aNewCollectionJoinsTheSidebarOnce() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.ready(count: 2)
+    #expect(h.model.collections.map(\.name) == ["Synthetic"])
+    #expect(h.model.collections.map(\.total) == [2])
+    h.model.consume(.collectionLoaded(collection: collection(), rows: [row(1), row(2)], resumeAvailable: false))
+    #expect(h.model.collections.count == 1)
+}

@@ -5,6 +5,7 @@ import SpectroCore
 public enum CaptureState: Equatable, Sendable {
     case choosingPlace, opening, refused(FileReason), creationRefused(FileReason)
     case ready, blocked, capturing(Activity), halted, finished, quitting, fatal
+    public var isCapturing: Bool { if case .capturing = self { true } else { false } }
     public enum Activity: Equatable, Sendable { case waiting, scanning, saving }
 }
 

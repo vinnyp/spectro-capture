@@ -1,50 +1,290 @@
+import AppKit
+import Dispatch
+import SpectroCore
 import SwiftUI
 
-// Stand-in for the view worker; replace this entire file with their CaptureRootView.
 public struct CaptureRootView: View {
     private let model: CaptureModel
-    @FocusState private var captureFocus: Bool
-    public init(model: CaptureModel) { self.model = model; DesignFonts.register() }
+    private let chooseURL: CaptureFilePicker
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var captureFocused: Bool
+    @FocusState private var tableFocused: Bool
+    @FocusState private var sidebarFocused: Bool
+    @State private var window: NSWindow?
+    @State private var display: DisplayGamutObserver?
+
+    public init(model: CaptureModel) {
+        self.init(model: model, chooseURL: liveCaptureFilePicker)
+    }
+
+    init(model: CaptureModel, chooseURL: @escaping CaptureFilePicker) {
+        DesignFonts.register()
+        self.model = model
+        self.chooseURL = chooseURL
+    }
+
+    private var fileChoice: Bool {
+        switch model.state {
+        case .choosingPlace, .opening, .refused, .creationRefused: true
+        default: false
+        }
+    }
+
     public var body: some View {
-        VStack(alignment: .leading) {
-            if model.state == .choosingPlace {
-                Text(model.locationNotice.headline).accessibilityIdentifier("notice")
-                Text(model.locationNotice.body)
-                Button(model.locationNotice.actions[0]) { model.choosePlace() }.accessibilityIdentifier("place.use")
-                Button(Copy.chooseFolder) {}.accessibilityIdentifier("place.other")
-            } else {
-                Menu("Device") {
-                    Button("Demo Device") { model.connectDemo() }.accessibilityIdentifier("device.demo")
-                }.accessibilityIdentifier("device.menu")
-                if model.demoInUse { Text("Demo Device — readings are generated, not measured").accessibilityIdentifier("simulated") }
-                if let notice = model.notice {
-                    Text(notice.headline).accessibilityIdentifier("notice")
-                    Text(notice.body)
-                    Button(Copy.tryAgain) { model.tryAgain() }.accessibilityIdentifier("file.retry")
-                    Button(Copy.openDifferentFile) {}.accessibilityIdentifier("file.other")
-                    Button(Copy.openThatFile) { if let path = model.path { model.openOther(path) } }.accessibilityIdentifier("file.openThat")
-                }
-                if model.collection == nil { Text("There's nothing to scan in this collection yet") }
-                if let resume = model.resumeNotice {
-                    Text(resume.headline)
-                    Button(Copy.resume) { model.start() }.accessibilityIdentifier("resume").disabled(!model.canStart)
+        HStack(spacing: 0) {
+            if !fileChoice { sidebar }
+            VStack(spacing: 0) {
+                if fileChoice {
+                    fileSurface.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
-                    Button(Copy.start) { model.start() }.accessibilityIdentifier("start").disabled(!model.canStart)
+                    HStack {
+                        Text(model.collection?.name ?? "SpectroCapture").designText("title")
+                        Spacer()
+                        Menu {
+                            Button(Copy.demoName, action: model.connectDemo)
+                                .accessibilityIdentifier("device.demo")
+                            Text(Copy.demoHelper)
+                        } label: { Text(model.demoInUse ? "Demo Device" : Copy.deviceE35.actions) }
+                        .accessibilityIdentifier("device.menu")
+                        .disabled(model.state != .ready && model.state != .blocked)
+                    }.padding(24)
+                    captureArea
+                    CaptureSwatchTable(rows: model.rows, currentRowID: model.currentRowID,
+                                       display: display?.gamut)
+                        .focused($tableFocused).focusEffectDisabled().designFocusRing(tableFocused)
                 }
-                Button(Copy.checkAgain) { model.checkAgain() }.accessibilityIdentifier("check-again")
-                VStack {
-                    Text(model.currentRow?.code ?? "").accessibilityIdentifier("current-code").accessibilityValue(model.currentRow?.code ?? "")
-                    Text("\(min(model.accepted + 1, model.needed)) of \(model.needed)").accessibilityIdentifier("counter")
-                    Button("Scan") { model.press() }.accessibilityIdentifier("scan").disabled(!model.scanAvailable)
-                }.focusable().focused($captureFocus).accessibilityIdentifier("capture-area")
-                    .onKeyPress(.return) { guard captureFocus, model.scanAvailable else { return .ignored }; model.press(); return .handled }
-                if let finished = model.finishedNotice { Text(finished.headline).accessibilityIdentifier("finished") }
-                List(model.collections, id: \.id) { item in Text(item.name) }.accessibilityIdentifier("collections")
-                List(model.rows) { row in
-                    Text(row.code).accessibilityIdentifier("row.\(row.code)")
-                        .accessibilityValue("\(row.state)" + (row.color.map { " L* \($0.l) C* \($0.c) h° \($0.h)" } ?? ""))
-                }.accessibilityIdentifier("swatch-table")
             }
-        }.padding().frame(minWidth: 1000, minHeight: 680)
+            .background(DesignTokens.color("content", scheme))
+        }
+        .padding(8)
+        .background(DesignTokens.color("drawer", scheme))
+        .foregroundStyle(DesignTokens.color("ink", scheme))
+        .designText("body")
+        .frame(minWidth: 1000, minHeight: 680)
+        .background(WindowReader { value in
+            window = value
+            display = DisplayGamutObserver(window: value)
+        })
+        .onAppear { captureFocused = model.scanAvailable }
+        .onChange(of: model.scanAvailable) { _, scanning in captureFocused = scanning }
+        .transaction { $0.animation = nil; $0.disablesAnimations = true }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Collections").designText("label").padding(.horizontal, 16).padding(.top, 24)
+            List(model.collections, id: \.id) { collection in
+                Button { model.loadCollection(collection.id) } label: {
+                    HStack {
+                        Text(collection.name)
+                        Spacer()
+                        Text(String(collection.total)).monospacedDigit()
+                    }
+                    .padding(8)
+                    .foregroundStyle(DesignTokens.color(model.collection?.id == collection.id ? "drawer" : "on-drawer", scheme))
+                    .background {
+                        if model.collection?.id == collection.id {
+                            RoundedRectangle(cornerRadius: 6).fill(DesignTokens.color("on-drawer", scheme))
+                        }
+                    }
+                }.buttonStyle(.plain)
+                    // The open collection stays readable while others can't be chosen.
+                    .disabled(model.state != .ready && model.collection?.id != collection.id)
+                    .listRowBackground(DesignTokens.color("drawer", scheme))
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .focused($sidebarFocused).focusEffectDisabled().designFocusRing(sidebarFocused, onDrawer: true)
+            .accessibilityIdentifier("collections")
+        }
+        .foregroundStyle(DesignTokens.color("on-drawer", scheme))
+        .frame(width: 220)
+        .background(DesignTokens.color("drawer", scheme))
+    }
+
+    @ViewBuilder private var fileSurface: some View {
+        if model.state == .choosingPlace {
+            notice(model.locationNotice) {
+                Button(model.locationNotice.actions[0]) { model.choosePlace() }
+                    .buttonStyle(DesignButtonStyle(.primary)).accessibilityIdentifier("place.use")
+                Button(Copy.chooseFolder) { pick(folder: true) }
+                    .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("place.other")
+            }
+        } else if let message = model.notice {
+            notice(message) {
+                ForEach(Array(message.actions.enumerated()), id: \.offset) { index, title in
+                    Button(title) { fileAction(title) }
+                        .buttonStyle(DesignButtonStyle(index == 0 ? .primary : .standard))
+                        .accessibilityIdentifier(title == Copy.tryAgain ? "file.retry" : title == Copy.openThatFile ? "file.openThat" : "file.other")
+                }
+            }
+        } else {
+            Text(TemporaryCopy.opening).designText("title")
+        }
+    }
+
+    private var captureArea: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let message = model.notice {
+                notice(message) {
+                    if model.state == .blocked {
+                        Button(Copy.checkAgain, action: model.checkAgain)
+                            .buttonStyle(DesignButtonStyle(.primary)).accessibilityIdentifier("check-again")
+                    }
+                }
+                if model.state == .ready { readyOffer }
+            } else if let message = model.finishedNotice {
+                notice(message) {
+                    Button(Copy.done) { model.closeFinished(); tableFocused = true }
+                        .buttonStyle(DesignButtonStyle(.primary))
+                }.accessibilityElement(children: .contain).accessibilityIdentifier("finished")
+            } else if model.scanAvailable, let row = model.currentRow {
+                HStack(alignment: .bottom, spacing: 24) {
+                    SwatchTag(code: row.code, name: row.name ?? "", total: Int(model.needed),
+                              accepted: Int(model.accepted), activity: model.state == .capturing(.scanning) ? .scanning : .waiting)
+                        .frame(maxWidth: .infinity)
+                    VStack(alignment: .trailing, spacing: 12) {
+                        Button(Copy.scan, action: scan)
+                            .buttonStyle(DesignButtonStyle(.primary, large: true))
+                            .accessibilityIdentifier("scan")
+                        Text(position).accessibilityIdentifier("position")
+                        CaptureTallies(rows: model.rows, captured: model.captured)
+                            .foregroundStyle(DesignTokens.color("ink-2", scheme))
+                    }.frame(minWidth: 130)
+                }
+            } else if model.state == .quitting {
+                Text(TemporaryCopy.quitWaiting).designText("title")
+            } else {
+                readyOffer
+            }
+            if model.state != .blocked {
+                ForEach(model.readinessNotices, id: \.id) { message in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(message.headline)
+                        if !message.body.isEmpty { Text(message.body) }
+                    }.foregroundStyle(DesignTokens.color("ink-2", scheme))
+                }
+            }
+            if model.demoInUse { SimulatedIndicator().accessibilityElement(children: .contain).accessibilityIdentifier("simulated") }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, minHeight: 260, alignment: .leading)
+        // Behind the controls, not around them, so its focus never rings the Scan button too.
+        .background { captureFocus }
+        .background(DesignTokens.color(model.state == .halted || model.state == .fatal ? "caution-wash" : "sage", scheme))
+        .designFocusRing(captureFocused)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture-area")
+        .padding(.horizontal, 24).padding(.bottom, 24)
+    }
+
+    private var captureFocus: some View {
+        Color.clear.contentShape(Rectangle())
+            .onTapGesture { captureFocused = model.scanAvailable }
+            .focusable(model.scanAvailable)
+            .focused($captureFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                guard captureFocused, model.scanAvailable else { return .ignored }
+                if press.phase == .down { scan() }
+                return .handled
+            }
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var readyOffer: some View {
+        if let nothing = model.nothingToScan {
+            Text(nothing).designText("title")
+        } else if let message = model.resumeNotice {
+            notice(message) { startButton(resume: true) }
+        } else {
+            startButton(resume: false)
+        }
+    }
+
+    private var position: String {
+        let index = model.rows.firstIndex { $0.id == model.currentRowID }.map { $0 + 1 } ?? 0
+        return "row \(index) of \(model.rows.count)"
+    }
+
+    private func scan() { model.press(); captureFocused = true }
+
+    private func startButton(resume: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(resume ? Copy.resume : Copy.start, action: model.start)
+                .buttonStyle(DesignButtonStyle(.primary))
+                .disabled(!model.canStart)
+                .accessibilityIdentifier(resume ? "resume" : "start")
+            if let reason = model.startDisabledReason {
+                Text(reason).designText("heading")
+                    .accessibilityIdentifier("notice").accessibilityValue(reason)
+                Text(Copy.deviceE35.body)
+            }
+        }
+    }
+
+    private func notice<Actions: View>(_ message: CaptureNotice, @ViewBuilder actions: () -> Actions) -> some View {
+        // Temporary wording is one run of sentences; only the first belongs in the headline.
+        let split = message.body.isEmpty ? message.headline.range(of: ". ") : nil
+        let headline = split.map { String(message.headline[..<$0.lowerBound]) } ?? message.headline
+        let body = split.map { String(message.headline[$0.upperBound...]) } ?? message.body
+        return VStack(alignment: .leading, spacing: 16) {
+            Text(headline).designText("title")
+                .accessibilityIdentifier("notice").accessibilityValue(headline)
+            if !body.isEmpty { Text(body).fixedSize(horizontal: false, vertical: true) }
+            HStack(spacing: 12, content: actions)
+        }.padding(24).frame(maxWidth: 780, alignment: .leading)
+    }
+
+    private func pick(folder: Bool) {
+        guard let window else { return }
+        chooseURL(window, folder) { url in
+            guard let url else { return }
+            if folder { model.choosePlace(url) } else { model.openOther(url) }
+        }
+    }
+    private func fileAction(_ title: String) {
+        switch title {
+        case Copy.tryAgain: model.tryAgain()
+        case Copy.openThatFile: if let path = model.path { model.openOther(path) }
+        case Copy.chooseFolder: pick(folder: true)
+        default: pick(folder: false)
+        }
+    }
+}
+
+typealias CaptureFilePicker = @MainActor (NSWindow, Bool, @escaping @MainActor (URL?) -> Void) -> Void
+private var liveCaptureFilePicker: CaptureFilePicker {
+    { window, folder, completion in
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = folder; panel.canChooseFiles = !folder
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { response in
+            completion(response == .OK ? panel.url : nil)
+        }
+    }
+}
+
+private struct WindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow) -> Void
+    func makeNSView(context: Context) -> Probe { Probe(found: found) }
+    func updateNSView(_ nsView: Probe, context: Context) {}
+    final class Probe: NSView {
+        let found: @MainActor (NSWindow) -> Void
+        init(found: @escaping @MainActor (NSWindow) -> Void) { self.found = found; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { DispatchQueue.main.async { [found] in found(window) } }
+        }
+    }
+}
+
+private struct CaptureTallies: View {
+    let rows: [CaptureRow]
+    let captured: Int64
+    var body: some View {
+        let setAside = rows.lazy.filter { $0.state == .setAside }.count
+        Text("\(captured) scanned, \(setAside) set aside, \(rows.count - Int(captured) - setAside) to go")
     }
 }

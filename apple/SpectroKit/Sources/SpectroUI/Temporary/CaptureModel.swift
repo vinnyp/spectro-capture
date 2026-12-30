@@ -85,11 +85,11 @@ extension CaptureEngine: CaptureEngineCalling {}
     public var readinessNotices: [CaptureNotice] {
         guard let preflight else { return [] }
         var result: [CaptureNotice] = []
-        for (id, check, copy) in [("Device.E19", preflight.battery, Copy.deviceE19),
-                                 ("Device.E20", preflight.storage, Copy.deviceE20)] {
-            if check == .warn || check == .block {
+        for (id, check, copy, low) in [("Device.E19", preflight.battery, Copy.deviceE19, TemporaryCopy.batteryLow),
+                                      ("Device.E20", preflight.storage, Copy.deviceE20, TemporaryCopy.storageLow)] {
+            if check == .block {
                 result.append(CaptureNotice(id: id, headline: copy.headline, body: copy.body, actions: [Copy.checkAgain]))
-            }
+            } else if check == .warn { result.append(message(id + ".low", low)) }
         }
         if preflight.calibration == .block || preflight.calibration == .unknown || preflight.calibration == .warn {
             let copy = preflight.calibration == .block ? Copy.calibrationDue : Copy.calibrationUnknown
@@ -117,6 +117,12 @@ extension CaptureEngine: CaptureEngineCalling {}
         let headline = Copy.fill(Copy.captureE24.headline, ["captured": String(captured), "elapsed": elapsed])
         let body = Copy.completionBody(chainCaptured: chainCaptured, elapsedMs: elapsedMs)
         return CaptureNotice(id: "Capture.E24", headline: headline, body: body, actions: [Copy.done])
+    }
+    /// What the open file has to offer when there is nothing left to scan in it.
+    public var nothingToScan: String? {
+        guard state == .ready else { return nil }
+        guard let collection, !rows.isEmpty else { return Copy.emptyHeadline }
+        return rows.contains { $0.state != .captured } ? nil : Copy.finishedHeadline(collection.name)
     }
     public var locationNotice: CaptureNotice {
         CaptureNotice(id: "DF.E13", headline: Copy.dfE13.headline,
@@ -166,8 +172,16 @@ extension CaptureEngine: CaptureEngineCalling {}
             choosePlace(path == suggestedPath ? nil : path.deletingLastPathComponent())
         } else { openOther(path) }
     }
+    public func closeFinished() { if state == .finished { state = .ready } }
+    /// Developer only: goes back to the place choice. The file itself is left alone.
+    public func chooseAnotherPlace() {
+        guard state == .ready || isFileRefusal else { return }
+        defaults.removeObject(forKey: Self.rememberedPathKey)
+        state = .choosingPlace; notice = nil
+    }
     public func connectDemo() {
         guard state == .ready || state == .blocked else { return }
+        if state == .ready { notice = nil }
         demoInUse = true
         invoke { try engine.connect(device: "demo", initiator: .user) }
     }
@@ -261,6 +275,11 @@ extension CaptureEngine: CaptureEngineCalling {}
             resumeAvailable = resume; needed = value.samplesPerRow
             currentRowID = value.rememberedItemId
             captured = Int64(loaded.filter { $0.state == .captured }.count)
+            // One made since the file was opened isn't in the list the file gave.
+            if !collections.contains(where: { $0.id == value.id }) {
+                collections.append(CollectionSummary(id: value.id, name: value.name, total: Int64(loaded.count),
+                    captured: captured, resumeAvailable: resume))
+            }
             if state != .quitting { state = .ready; notice = nil }
         case let .collectionRefused(reason):
             if reason == .needsReopen { consume(.fatal) }

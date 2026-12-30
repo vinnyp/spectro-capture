@@ -19,6 +19,8 @@ struct SpectroCaptureApp: App {
             CommandMenu("Debug") {
                 Button("Load sample list (developer)") { SampleList.load(into: application.model) }
                     .disabled(application.model.state != .ready)
+                Button("Choose where to keep the file again (developer)") { application.model.chooseAnotherPlace() }
+                    .disabled(application.model.state.isCapturing)
             }
             #endif
         }

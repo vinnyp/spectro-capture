@@ -119,6 +119,8 @@ public enum Copy {
         actions: "Calibrate now")
     // Capture E2, empty variant.
     public static let emptyHeadline = "There's nothing to scan in this collection yet"
+    // Capture E2, finished variant.
+    public static func finishedHeadline(_ collection: String) -> String { "You're done with \(collection)" }
     // DF E10; Device E19/E20; Capture E24.
     public static let openDifferentFile = "Open a different file"
     public static let checkAgain = "Check again"
