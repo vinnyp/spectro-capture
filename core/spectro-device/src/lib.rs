@@ -238,6 +238,17 @@ pub trait SpectroDevice: Send + Sync {
 pub type Scheduled = Box<dyn FnOnce() + Send>;
 /// Schedulers enqueue even zero-delay work; they must never invoke it inline.
 pub trait Clock: Send + Sync {
+    fn now(&self) -> Duration {
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        EPOCH.get_or_init(std::time::Instant::now).elapsed()
+    }
+    fn utc_now(&self) -> String {
+        utc_timestamp(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock predates Unix epoch"),
+        )
+    }
     fn schedule(&self, delay: Duration, task: Scheduled);
 }
 
@@ -289,6 +300,29 @@ impl Clock for RealClock {
     }
 }
 
+// Gregorian civil date from Unix days; no platform calendar or timezone state.
+fn utc_timestamp(since_epoch: Duration) -> String {
+    let seconds = since_epoch.as_secs();
+    let z = i128::from(seconds / 86_400) + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + i128::from(month <= 2);
+    let time = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        time / 3600,
+        time / 60 % 60,
+        time % 60,
+        since_epoch.subsec_millis()
+    )
+}
+
 #[derive(Default)]
 struct Timeline {
     now: Duration,
@@ -299,6 +333,12 @@ struct Timeline {
 #[derive(Default)]
 pub struct ManualClock(Mutex<Timeline>);
 impl Clock for ManualClock {
+    fn now(&self) -> Duration {
+        self.0.lock().unwrap().now
+    }
+    fn utc_now(&self) -> String {
+        utc_timestamp(self.now())
+    }
     fn schedule(&self, delay: Duration, task: Scheduled) {
         let mut timeline = self.0.lock().unwrap();
         let deadline = timeline.now + delay;
