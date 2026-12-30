@@ -258,6 +258,7 @@ Decisions taken when v1 is cut.
 
 - [x] **Collection Mode / DF** — delete-undo's fate at v1 release — settled 2026-12-29 by owner decision: out of v1 (DF F71, Collection Mode F224).
 - [ ] **DF** — at v1 release the owner decides what tells the user about full-disk retention — a decision, not a default. The reviews recommend that v1 ship the help-docs full-disk line in any case, since no E35 option covers a clearing a full volume stops, or a main-file wipe it refuses (Collection Mode F219, DF F63), with no outside read ever running, with option (a) or (b) of the E35 copy choice (Data Foundation, next pass) on top; option (c) alone ships no true disclosure (Collection Mode F218, DF F62, its round-18 privacy review's PRIV18-1 and its round-19 product-marketing, product-manager and privacy reviews' PMM19-3, R19-4 and PRIV19-2; added in PR #21).
+- [ ] **Release** — the app shows the CIE's credit and CC BY-SA 4.0 license for the color tables it contains, wherever it lists third-party licenses ([source and terms](../../core/spectro-color/data/README.md)).
 
 ## v2 candidates
 

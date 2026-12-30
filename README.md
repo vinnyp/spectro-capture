@@ -39,4 +39,4 @@ Contributions are welcome once the architecture ADRs land. See [CONTRIBUTING.md]
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), except the CIE color tables in [`core/spectro-color/data/`](core/spectro-color/data/README.md), which are © International Commission on Illumination (CIE) under CC BY-SA 4.0.
