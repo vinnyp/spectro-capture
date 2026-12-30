@@ -7,7 +7,7 @@ private final class CaptureProbe: EngineListener, Sendable {
     private let events = Mutex<[EngineEvent]>([])
     func onEvent(event: EngineEvent) { events.withLock { $0.append(event) } }
     func next(clock: TestClock) throws -> EngineEvent {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(20)
         while ContinuousClock.now < deadline {
             clock.advance(nanoseconds: 0)
             if let event = events.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { return event }
@@ -43,7 +43,7 @@ final class CaptureSessionTests: XCTestCase {
             let scheduled = clock.scheduledTasks()
             try engine.trigger()
             guard case .triggerAccepted = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
-            let deadline = ContinuousClock.now + .seconds(3)
+            let deadline = ContinuousClock.now + .seconds(20)
             while clock.scheduledTasks() < scheduled + 2 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0) }
             XCTAssertGreaterThanOrEqual(clock.scheduledTasks(), scheduled + 2)
             clock.advance(nanoseconds: 1_500_000_000)

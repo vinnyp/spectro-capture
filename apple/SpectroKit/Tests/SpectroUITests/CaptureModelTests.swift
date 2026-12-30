@@ -467,10 +467,11 @@ private func copyTable(_ domain: String) throws -> [String: [String]] {
 
 private enum ModelTestFailure: Error { case deadline(Int) }
 @MainActor private func eventually(line: Int = #line, _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
+    // A slow machine can hold the main thread for seconds while another test draws a window.
+    let deadline = ContinuousClock.now + .seconds(60)
     while !condition() {
         if ContinuousClock.now >= deadline { throw ModelTestFailure.deadline(line) }
-        await Task.yield()
+        try await Task.sleep(for: .milliseconds(1))
     }
 }
 

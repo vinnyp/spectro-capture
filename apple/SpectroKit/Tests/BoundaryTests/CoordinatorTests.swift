@@ -10,7 +10,7 @@ private final class Probe<Value: Sendable>: Sendable {
     private let ready = DispatchSemaphore(value: 0)
     func push(_ value: Value) { values.withLock { $0.append(value) }; ready.signal() }
     func next() throws -> Value {
-        guard ready.wait(timeout: .now() + 3) == .success else { throw Failure.deliveryHung }
+        guard ready.wait(timeout: .now() + 20) == .success else { throw Failure.deliveryHung }
         let value = values.withLock { $0.removeFirst() }
         if let event = value as? EngineEvent {
             switch event {

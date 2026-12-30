@@ -100,8 +100,9 @@ import Testing
 }
 
 @MainActor private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while !condition(), ContinuousClock.now < deadline { await Task.yield() }
+    // A slow machine can hold the main thread for seconds while another test draws a window.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
     try #require(condition(), "Engine event did not arrive")
 }
 

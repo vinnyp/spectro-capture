@@ -62,6 +62,7 @@ public struct SimulatedIndicator: View {
                 Text("Demo Device").designText(.init(size: 13, line: 18, weight: 600))
                 Text(" — readings are generated, not measured").designText("body")
             }.accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isStaticText)
                 .accessibilityLabel("Demo Device — readings are generated, not measured")
                 .foregroundStyle(DesignTokens.color("ink", scheme))
             Spacer(minLength: 0)
