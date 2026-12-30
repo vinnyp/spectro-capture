@@ -48,7 +48,10 @@ import Testing
     let delegate = CaptureAppDelegate { replies.append($0) }
     delegate.model = model
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateLater)
+    model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
+    model.consume(.halted(cause: .save))
     model.consume(.quitCancelled)
+    #expect(model.notice?.headline == TemporaryCopy.save(.noRoom, outcome: .notSaved))
     for _ in 0..<100 where replies.isEmpty { await Task.yield() }
     #expect(replies == [false])
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateLater)
@@ -129,4 +132,39 @@ import Testing
     defer { defaults.removePersistentDomain(forName: suite) }
     CaptureApplication.ignoreSavedWindows(in: defaults)
     #expect(defaults.bool(forKey: "ApplePersistenceIgnoreState"))
+}
+
+@MainActor @Test func hostedCaptureWindowInstallsCloseDelegate() throws {
+    var quits = 0
+    let delegate = CaptureAppDelegate(reply: { _ in }, quit: { quits += 1 })
+    let host = ViewWindow(CaptureWindow(delegate: delegate))
+    defer { host.close() }
+    let installed = try #require(host.window.delegate)
+    #expect(installed.windowShouldClose?(host.window) == false)
+    #expect(quits == 1)
+}
+
+@MainActor @Test func applicationSleepObserverDropsAnUnfinishedSample() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("app-sleep-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "app-sleep-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let sleep = ManualSleep()
+    let application = CaptureApplication(home: root, support: root, defaults: defaults, sleep: sleep)
+    let model = application.model
+    model.choosePlace(); try await waitUntil { model.state == .ready }
+    model.createCollection(name: "Sleep fixture", rows: [NewItem(code: "SLEEP-1", name: nil, alternateCode: nil, alternateName: nil)])
+    try await waitUntil { model.rows.count == 1 }
+    model.connectDemo(); try await waitUntil { model.device == .connected }
+    model.start(); try await waitUntil { model.scanAvailable }
+    model.press(); try await waitUntil { model.accepted == 1 }
+    sleep.sendWillSleep()
+    try await waitUntil { model.accepted == 0 }
+    #expect(model.rows[0].color == nil)
+    #expect(model.currentRowID == model.rows[0].id)
+    var quit: Bool?
+    model.requestQuit { quit = $0 }; try await waitUntil { quit != nil }
+    #expect(quit == true)
 }

@@ -2,9 +2,12 @@ import AppKit
 import Foundation
 
 @MainActor public final class SystemAnnouncer: Announcing {
-    public init() {}
+    private let post: (Any, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]) -> Void
+    public init(post: @escaping (Any, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]) -> Void = {
+        NSAccessibility.post(element: $0, notification: $1, userInfo: $2)
+    }) { self.post = post }
     public func announce(_ text: String, interrupting: Bool) {
-        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
+        post(NSApplication.shared, .announcementRequested, [
             .announcement: text,
             .priority: (interrupting ? NSAccessibilityPriorityLevel.high : .low).rawValue,
         ])

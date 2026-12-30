@@ -38,6 +38,7 @@ public struct SampleCounter: View {
             Text("sample \(min(accepted + 1, total)) of \(total)").designText("scan-count")
                 .foregroundStyle(DesignTokens.color("ink", scheme)).padding(.leading, 8)
         }.accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel("sample \(min(accepted + 1, total)) of \(total)")
             .accessibilityValue("\(accepted) accepted; \(activity == .scanning ? "Scanning" : activity == .saving ? "Saving" : activity == .failed ? "Last scan failed; samples kept" : "Waiting for the next scan")")
             .transaction { $0.animation = nil; $0.disablesAnimations = true }

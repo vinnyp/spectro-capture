@@ -73,7 +73,13 @@ public struct DisplayGamut: Sendable, Equatable {
             let result = (0..<3).map { row in (0..<3).reduce(0.0) { $0 + inverse[row*3+$1]*v[$1] } }
             let sum = result.reduce(0,+)
             guard sum.isFinite, sum > 0 else { return nil }
-            return XY(x: result[0]/sum, y: result[1]/sum)
+            let x = result[0]/sum, y = result[1]/sum
+            // ICC fixed-point quantization can put a spectral primary just past z=0.
+            if x + y > 1, x + y <= 1.0001 {
+                let normalizedX = x / (x + y)
+                return XY(x: normalizedX, y: 1 - normalizedX)
+            }
+            return XY(x: x, y: y)
         }
         guard let red = native(r), let green = native(g), let blue = native(b),
               let white = native([0.9642,1,0.8249]) else { return nil }

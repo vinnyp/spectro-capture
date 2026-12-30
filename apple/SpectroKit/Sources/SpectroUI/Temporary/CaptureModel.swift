@@ -359,7 +359,9 @@ extension CaptureEngine: CaptureEngineCalling {}
             if state != .quitting { state = .halted }
             cues.play(.stopped); announce(failure.headline, interrupting: true)
         // SaveRefused has just said why, with its own sound.
-        case .halted(.save) where haltNotice != nil: if state != .quitting { state = .halted }
+        case .halted(.save) where haltNotice != nil:
+            waitingForAnswer = false
+            if state != .quitting { state = .halted }
         case let .halted(cause):
             waitingForAnswer = false
             let text: String

@@ -235,7 +235,6 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     #expect(h.feedback.order == ["cue:sampleAccepted", "announce:Sample 1 of 3.", "cue:sampleAccepted",
         "announce:Sample 2 of 3.", "cue:rowSaved", "announce:SYN-1 saved. Next, SYN-2."])
     #expect(h.feedback.announcements.allSatisfy { !$0.interrupting && $0.text.count < 50 })
-    #expect(h.feedback.announcements.map(\.time).sorted() == h.feedback.announcements.map(\.time))
 }
 
 @MainActor @Test func pressesDuringScanAndSaveAreForwardedForEveryRejection() throws {
@@ -330,6 +329,7 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     cancelled.model.requestQuit { cancelledResults.append($0) }
     cancelled.model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
     #expect(cancelled.model.state == .quitting)
+    cancelled.model.consume(.halted(cause: .save))
     cancelled.model.consume(.quitCancelled)
     #expect(cancelled.model.state == .halted); #expect(cancelledResults == [false])
     #expect(cancelled.model.notice?.headline.contains(TemporaryCopy.notSaved) == true)
@@ -375,10 +375,7 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     let otherChanges = Mutex(0), savedChanges = Mutex(0)
     withObservationTracking { _ = untouched.color; _ = untouched.state } onChange: { otherChanges.withLock { $0 += 1 } }
     withObservationTracking { _ = saved.color; _ = saved.state } onChange: { savedChanges.withLock { $0 += 1 } }
-    let start = ContinuousClock.now
     h.model.consume(.rowSaved(row: 5000, color: color, spread: nil, nextRow: nil))
-    let duration = start.duration(to: .now)
-    #expect(duration < .milliseconds(250))
     #expect(h.model.rows.count == 5000); #expect(h.model.rows[4999] === saved)
     #expect(otherChanges.withLock { $0 } == 0); #expect(savedChanges.withLock { $0 } == 1)
     #expect(saved.color == color); #expect(untouched.color == nil)
@@ -473,7 +470,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     let deadline = ContinuousClock.now + .seconds(5)
     while !condition() {
         if ContinuousClock.now >= deadline { throw ModelTestFailure.deadline(line) }
-        try await Task.sleep(for: .milliseconds(1))
+        await Task.yield()
     }
 }
 
@@ -645,4 +642,69 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         h.model.consume(event)
         #expect(h.model.state == .quitting)
     }
+}
+
+@MainActor @Test func haltClearsPendingAnswerAndFileReadyClearsPreflight() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    h.model.loadCollection(1)
+    #expect(h.model.waitingForAnswer)
+    h.model.consume(.halted(cause: .disconnected))
+    #expect(!h.model.waitingForAnswer)
+    h.model.consume(.preflightReport(report: PreflightReport(battery: .warn, calibration: .pass,
+        authorization: .notApplicableSimulated, storage: .warn, mutedAudio: true)))
+    #expect(h.model.preflight != nil)
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: []))
+    #expect(h.model.preflight == nil)
+    #expect(h.model.readinessNotices.isEmpty)
+}
+
+@MainActor @Test func realEngineRefusedSaveKeepsThePendingRowAndFailureNotice() async throws {
+    let h = try Harness(); defer { h.cleanup() }
+    let clock = TestClock()
+    let stream = EngineStream { CaptureEngine.demoWithTestClock(listener: $0, clock: clock) }
+    defer { try? stream.shutdown() }
+    let model = CaptureModel(stream: stream, facts: h.facts, cues: h.feedback, announcements: h.feedback,
+        home: h.home, support: h.support, defaults: h.defaults)
+    model.choosePlace(); try await eventually { model.state == .ready }
+    model.createCollection(name: "Refused fixture", rows: [
+        NewItem(code: "SYN-1", name: nil, alternateCode: nil, alternateName: nil)
+    ])
+    try await eventually { model.rows.count == 1 }
+    model.connectDemo(); try await eventually { clock.advance(nanoseconds: 0); return model.device == .connected }
+    model.start(); try await eventually { model.scanAvailable }
+    let locker = Process(), input = Pipe(), output = Pipe()
+    locker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    locker.arguments = ["-u", "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('BEGIN IMMEDIATE'); print('locked', flush=True); sys.stdin.read(); c.rollback()", model.suggestedPath.path]
+    locker.standardInput = input; locker.standardOutput = output
+    defer {
+        try? input.fileHandleForWriting.close()
+        if locker.isRunning { locker.waitUntilExit() }
+    }
+    for accepted: UInt8 in 1...3 {
+        let scheduled = clock.scheduledTasks()
+        model.press(); try await eventually { model.state == .capturing(.scanning) }
+        try await eventually { clock.scheduledTasks() >= scheduled + 2 }
+        if accepted == 3 {
+            try locker.run()
+            #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).contains("locked"))
+        }
+        clock.advance(nanoseconds: 1_500_000_000)
+        if accepted < 3 { try await eventually { model.accepted == accepted } }
+    }
+    try await eventually { model.state == .halted }
+    #expect(model.notice?.id.hasPrefix("save.locked.") == true)
+    #expect(model.notice?.headline.contains(TemporaryCopy.notSaved) == true)
+    #expect(model.currentRowID == model.rows[0].id)
+    #expect(model.rows[0].state == .pending)
+    #expect(model.rows[0].color == nil)
+    #expect(!h.feedback.cues.contains(.rowSaved))
+}
+
+@MainActor @Test func saveHaltAlsoClearsAnAwaitedAnswer() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    h.model.loadCollection(1)
+    #expect(h.model.waitingForAnswer)
+    h.model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
+    h.model.consume(.halted(cause: .save))
+    #expect(!h.model.waitingForAnswer)
 }

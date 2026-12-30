@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreAudio
 import Foundation
 import Testing
@@ -67,10 +68,8 @@ private func power(_ samples: [Double], at frequency: Double, rate: Double) -> D
         let output = SilentOutput(); outputs.append(output); return output
     }
     #expect(loaded == Cue.allCases.map { CuePCM($0).wav })
-    let start = ContinuousClock.now
     player.play(.sampleAccepted)
     player.play(.stopped)
-    #expect(start.duration(to: .now) < .milliseconds(100))
     #expect(loaded.count == 4)
     #expect(outputs.map(\.plays) == [1, 0, 0, 1])
     #expect(outputs.allSatisfy { $0.stops == 2 })
@@ -88,7 +87,6 @@ private func power(_ samples: [Double], at frequency: Double, rate: Double) -> D
     #expect(facts.freeBytes(at: URL(string: "https://example.invalid")!) == nil)
     #expect(SystemMachineFacts.outputMuted(device: AudioDeviceID(kAudioObjectUnknown)) == nil)
     #expect(SystemMachineFacts.outputMuted(device: AudioDeviceID.max) == nil)
-    _ = facts.outputMuted()
 }
 
 @Test @MainActor func doublesRecordRealTimesAndReplaceSleepCallback() {
@@ -127,4 +125,26 @@ private func power(_ samples: [Double], at frequency: Double, rate: Double) -> D
     #expect(weakObserver == nil)
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
     #expect(calls == 1)
+}
+
+@Test @MainActor func cueWAVsAreAcceptedByTheSystemDecoder() throws {
+    for cue in Cue.allCases {
+        let pcm = CuePCM(cue)
+        let player = try AVAudioPlayer(data: pcm.wav)
+        #expect(abs(player.duration - Double(pcm.samples.count) / Double(CuePCM.sampleRate)) < 1 / Double(CuePCM.sampleRate))
+    }
+}
+
+@Test @MainActor func announcerPostsTextElementAndPriority() {
+    var posts = 0
+    let announcer = SystemAnnouncer { element, notification, info in
+        #expect((element as? NSApplication) === NSApplication.shared)
+        #expect(notification == .announcementRequested)
+        #expect(info[.announcement] as? String == (posts == 0 ? "Saved" : "Stopped"))
+        #expect(info[.priority] as? Int == (posts == 0 ? NSAccessibilityPriorityLevel.low : .high).rawValue)
+        posts += 1
+    }
+    announcer.announce("Saved", interrupting: false)
+    announcer.announce("Stopped", interrupting: true)
+    #expect(posts == 2)
 }

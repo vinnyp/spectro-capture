@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import SwiftUI
 import Testing
 import SpectroCore
@@ -7,13 +8,14 @@ import SystemSeamsTesting
 
 @MainActor final class ViewEngine: CaptureEngineCalling {
     var presses = 0
-    func createFile(path: String, lock: String) throws {}
-    func openFile(path: String, lock: String) throws {}
-    func connect(device: String, initiator: Initiator) throws {}
+    var calls: [String] = []
+    func createFile(path: String, lock: String) throws { calls.append("create:\(path)") }
+    func openFile(path: String, lock: String) throws { calls.append("open:\(path)") }
+    func connect(device: String, initiator: Initiator) throws { calls.append("connect:\(device)") }
     func disconnect() throws {}
-    func startCapture(collection: Int64, facts: ShellFacts) throws {}
+    func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
     func trigger() throws { presses += 1 }
-    func loadCollection(id: Int64) throws {}
+    func loadCollection(id: Int64) throws { calls.append("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}
     func prepareToQuit() throws {}
@@ -23,12 +25,13 @@ import SystemSeamsTesting
     let engine = ViewEngine()
     let model: CaptureModel
     let suite = "CaptureViewTests.\(UUID())"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("capture-view-\(UUID())")
     init() {
+        try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         model = CaptureModel(engine: engine,
             facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
             cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(),
-            home: URL(fileURLWithPath: "/tmp/synthetic-home"),
-            support: URL(fileURLWithPath: "/tmp/synthetic-support"), defaults: UserDefaults(suiteName: suite)!)
+            home: root, support: root, defaults: UserDefaults(suiteName: suite)!)
     }
     func ready(count: Int = 12, resume: Bool = false) {
         model.consume(.fileReady(path: "/tmp/synthetic.sqlite", collections: [
@@ -47,7 +50,10 @@ import SystemSeamsTesting
             model: "Demo Device", serial: "DEMO-0001", firmware: nil), batteryPercent: 100, calibration: .notDue, modes: [.m0])))
         model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 2, samplesNeeded: 3))
     }
-    func cleanup() { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+    func cleanup() {
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
 }
 
 @MainActor final class ViewWindow {
@@ -77,10 +83,10 @@ import SystemSeamsTesting
         settle()
     }
     func close() { window.close() }
-    func key(repeatEvent: Bool = false) async throws {
+    func key(_ characters: String = "\r", code: UInt16 = 36, repeatEvent: Bool = false) async throws {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
-            charactersIgnoringModifiers: "\r", isARepeat: repeatEvent, keyCode: 36))
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: repeatEvent, keyCode: code))
         window.sendEvent(event); await settleAsync()
     }
     func press(_ id: String) throws {
@@ -92,15 +98,13 @@ import SystemSeamsTesting
         let performPress = unsafeBitCast(control.method(for: action), to: Press.self)
         #expect(performPress(control, action))
     }
-    var elements: [NSObject] {
-        func children(_ object: NSObject, depth: Int) -> [NSObject] {
-            guard depth < 25 else { return [] }
-            let selector = NSSelectorFromString("accessibilityChildren")
-            guard object.responds(to: selector), let values = object.perform(selector)?.takeUnretainedValue() as? [NSObject] else { return [] }
-            return values.flatMap { [$0] + children($0, depth: depth + 1) }
-        }
-        return views(NSView.self).flatMap { [$0] + children($0, depth: 0) }
+    func descendants(_ object: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 25 else { return [] }
+        let selector = NSSelectorFromString("accessibilityChildren")
+        guard object.responds(to: selector), let values = object.perform(selector)?.takeUnretainedValue() as? [NSObject] else { return [] }
+        return values.flatMap { [$0] + descendants($0, depth: depth + 1) }
     }
+    var elements: [NSObject] { views(NSView.self).flatMap { [$0] + descendants($0) } }
     func text(_ object: NSObject, _ attribute: String) -> String? {
         let selector = NSSelectorFromString(attribute)
         guard object.responds(to: selector) else { return nil }
@@ -167,14 +171,14 @@ import SystemSeamsTesting
             .secondCopyRunning, .lockUnavailable, .logFromAnotherFile, .nameTaken, .placeGone, .busy, .other]
         for reason in reasons {
             fixture.model.consume(.fileRefused(path: "/tmp/synthetic.sqlite", reason: reason)); await host.settleAsync()
-            #expect(host.find("notice") != nil)
+            try expectNotice(fixture.model, in: host)
             #expect(host.find("scan") == nil)
             #expect(host.find("swatch-table") == nil)
             #expect(host.find("collections") == nil)
         }
         for reason in reasons {
             fixture.model.consume(.createRefused(reason: reason)); await host.settleAsync()
-            #expect(host.find("notice") != nil); #expect(host.find("scan") == nil)
+            try expectNotice(fixture.model, in: host); #expect(host.find("scan") == nil)
         }
     }
 
@@ -286,7 +290,7 @@ extension CaptureViewTests {
         fixture.model.consume(.captureComplete(collection: 1, captured: 2, elapsedMs: 4000, chainCaptured: 1))
         await host.settleAsync()
         #expect(host.find("finished") != nil)
-        fixture.model.closeFinished(); await host.settleAsync()
+        try host.press("done"); await host.settleAsync()
         #expect(fixture.model.state == .ready)
         #expect(host.find("finished") == nil)
         #expect(host.find("start") == nil)
@@ -310,5 +314,189 @@ extension CaptureViewTests {
         #expect(defaults.string(forKey: CaptureModel.rememberedPathKey) == nil)
         fixture.model.choosePlace(URL(fileURLWithPath: "/tmp"))
         #expect(fixture.model.state == .opening)
+    }
+}
+
+@MainActor private func expectNotice(_ model: CaptureModel, in host: ViewWindow) throws {
+    let message = try #require(model.notice)
+    let parts = message.body.isEmpty ? message.headline.components(separatedBy: ". ") : [message.headline, message.body]
+    let headline = try #require(parts.first)
+    let notice = try #require(host.find("notice"))
+    #expect(host.text(notice, "accessibilityValue") == headline)
+    let body = parts.dropFirst().joined(separator: ". ")
+    if !body.isEmpty {
+        #expect(host.elements.contains { host.text($0, "accessibilityValue") == body || host.text($0, "accessibilityLabel") == body })
+    }
+}
+
+extension CaptureViewTests {
+    @Test func capturedAndPendingCellsExposeTheirOwnContent() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        let host = ViewWindow(CaptureRootView(model: fixture.model, displayGamut: { nil })); defer { host.close() }
+        await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        func cell(_ row: Int, _ column: Int) throws -> [String] {
+            let view = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true))
+            return ([view] + host.descendants(view)).flatMap { object in
+                [host.text(object, "accessibilityLabel"), host.text(object, "accessibilityValue")].compactMap { $0 }
+            }
+        }
+        #expect(try cell(0, 0).contains("Measured colour"))
+        #expect(try cell(0, 0).contains("outside sRGB"))
+        #expect(try cell(0, 0).contains("can't show on this screen"))
+        #expect(try cell(0, 0).contains("simulated reading"))
+        #expect(try cell(0, 3).contains("captured"))
+        for (column, expected) in [(4, "55.0"), (5, "106.8"), (6, "38.2")] {
+            #expect(try cell(0, column).contains(expected))
+            #expect(try cell(1, column).allSatisfy { $0.isEmpty })
+        }
+        #expect(try cell(1, 0).contains("no current value"))
+        #expect(try !cell(1, 0).contains("Measured colour"))
+        #expect(try cell(1, 3).contains("pending"))
+    }
+
+    @Test func rootUsesInjectedDisplayGamut() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        // D50 XYZ for linear P3 RGB (0.8, 0.01, 0.1).
+        let xyz = [42.572, 20.554, 7.799]
+        fixture.model.consume(.rowSaved(row: 1, color: RowColor(l: 52.4579, a: 85.6575, b: 26.9188, c: 89.7877, h: 17.4459,
+            xyz: xyz, outsideSrgb: true), spread: nil, nextRow: 2))
+        let p3 = try #require(DisplayGamut(colorSpace: CGColorSpace(name: CGColorSpace.displayP3)))
+        #expect(!fixture.model.rows[0].marks(display: p3).contains(.cannot_show), "P3: \(p3)")
+        // An sRGB display has no gamut of its own: the core falls back to sRGB.
+        let srgb = DisplayGamut(colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        for (display, marked) in [(srgb, true), (Optional(p3), false)] {
+            let host = ViewWindow(CaptureRootView(model: fixture.model, displayGamut: { display }))
+            defer { host.close() }
+            await host.settleAsync()
+            let row = try #require(host.find("row.B-001"))
+            #expect(host.text(row, "accessibilityLabel")?.contains("can't show") == marked)
+        }
+    }
+
+    @Test func bareSpaceAndLettersNeverScanInAnyFocusArea() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+        fixture.capturing(); await host.settleAsync()
+        let tables = host.views(NSTableView.self)
+        #expect(tables.count == 2, "The swatch table and collection sidebar must both receive keys")
+        for focus in [nil] + tables.map(Optional.some) {
+            if let focus { host.window.makeFirstResponder(focus); await host.settleAsync() }
+            for (text, code): (String, UInt16) in [(" ", 49), ("s", 1), ("a", 0)] {
+                try await host.key(text, code: code)
+                #expect(fixture.engine.presses == 0)
+            }
+        }
+    }
+
+    @Test func haltAndFatalNoticesKeepTheirTextAndRemoveScan() async throws {
+        let causes: [HaltCause] = [.disconnected, .save, .fileMoved, .fileChanged, .invalidMeasurement,
+            .deviceNotResponding, .device(error: .UnrecognizedDeviceError)]
+        let saves: [[EngineEvent]] = [SaveCause.locked, .noRoom, .noPermission, .io, .fileMoved, .other].flatMap { cause in
+            [SaveOutcome.notSaved, .unknown, .inTheMovedFile].map { outcome in
+                [.saveRefused(row: 2, cause: cause, outcome: outcome), .halted(cause: .save)]
+            }
+        }
+        let sequences: [[EngineEvent]] = causes.map { [.halted(cause: $0)] } + saves + [[.fatal]]
+        for events in sequences {
+            let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(); fixture.capturing()
+            let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+            for event in events { fixture.model.consume(event) }
+            await host.settleAsync()
+            try expectNotice(fixture.model, in: host)
+            #expect(host.find("scan") == nil)
+        }
+    }
+
+    @Test func demoSignRemainsInReadyBlockedAndTerminalStates() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        fixture.model.connectDemo()
+        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+        await host.settleAsync(); #expect(host.find("simulated") != nil)
+        fixture.model.consume(.preflightReport(report: PreflightReport(battery: .block, calibration: .pass,
+            authorization: .notApplicableSimulated, storage: .pass, mutedAudio: false)))
+        await host.settleAsync(); #expect(host.find("simulated") != nil)
+        fixture.capturing(); await host.settleAsync(); #expect(host.find("simulated") != nil)
+        fixture.model.requestQuit { _ in }; await host.settleAsync(); #expect(host.find("simulated") != nil)
+        fixture.model.consume(.fatal); await host.settleAsync(); #expect(host.find("simulated") != nil)
+    }
+
+    @Test func advisoriesAreRenderedAndSavingKeepsTheCurrentRow() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(); fixture.capturing()
+        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+        fixture.model.consume(.preflightReport(report: PreflightReport(battery: .warn, calibration: .pass,
+            authorization: .notApplicableSimulated, storage: .warn, mutedAudio: true)))
+        await host.settleAsync()
+        for message in fixture.model.readinessNotices {
+            #expect(host.elements.contains { host.text($0, "accessibilityValue") == message.headline || host.text($0, "accessibilityLabel") == message.headline })
+        }
+        #expect(fixture.model.readinessNotices.count == 3)
+        fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()
+        #expect(host.text(try #require(host.find("current-code")), "accessibilityValue") == "B-002")
+        let counter = try #require(host.find("counter"))
+        #expect(host.text(counter, "accessibilityValue") == "0 accepted; Saving")
+        fixture.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 3)); await host.settleAsync()
+        #expect(host.text(try #require(host.find("current-code")), "accessibilityValue") == "B-003")
+    }
+}
+
+extension CaptureViewTests {
+    @Test func startResumeAndCheckAgainButtonsCallTheEngine() async throws {
+        for resume in [false, true] {
+            let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(resume: resume)
+            fixture.model.connectDemo()
+            fixture.model.consume(.connected(connection: 1, state: DeviceState(identity: DeviceIdentity(kind: .simulated,
+                model: "Demo Device", serial: "DEMO-0001", firmware: nil), batteryPercent: 100, calibration: .notDue, modes: [.m0])))
+            let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+            await host.settleAsync()
+            try host.press(resume ? "resume" : "start"); await host.settleAsync()
+            #expect(fixture.engine.calls.filter { $0 == "start:1" }.count == 1)
+            fixture.model.consume(.preflightReport(report: PreflightReport(battery: .block, calibration: .pass,
+                authorization: .notApplicableSimulated, storage: .pass, mutedAudio: false)))
+            fixture.model.consume(.captureRefused(reason: .preflightBlocked)); await host.settleAsync()
+            try host.press("check-again"); await host.settleAsync()
+            #expect(fixture.engine.calls.filter { $0 == "start:1" }.count == 2)
+        }
+    }
+
+    @Test func fileButtonsAndPickerCallTheEngine() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }
+        let host = ViewWindow(CaptureRootView(model: fixture.model, chooseURL: { _, folder, completion in
+            #expect(folder); completion(fixture.root)
+        })); defer { host.close() }
+        await host.settleAsync()
+        try host.press("place.use"); await host.settleAsync()
+        #expect(fixture.engine.calls.last == "create:\(fixture.model.suggestedPath.path)")
+        fixture.model.consume(.createRefused(reason: .nameTaken)); await host.settleAsync()
+        try host.press("file.openThat"); await host.settleAsync()
+        #expect(fixture.engine.calls.last == "open:\(fixture.model.suggestedPath.path)")
+        let missing = fixture.root.appendingPathComponent("missing.sqlite").path
+        fixture.model.consume(.fileRefused(path: missing, reason: .missing)); await host.settleAsync()
+        let before = fixture.engine.calls.count
+        try host.press("file.retry"); await host.settleAsync()
+        #expect(fixture.engine.calls.count == before + 1)
+        #expect(fixture.engine.calls.last == "open:\(missing)")
+        fixture.model.consume(.fileRefused(path: missing, reason: .missing)); await host.settleAsync()
+        try host.press("place.other"); await host.settleAsync()
+        #expect(fixture.engine.calls.last == "create:\(fixture.root.appendingPathComponent("SpectroCapture.sqlite").path)")
+    }
+
+    @Test func newSidebarCollectionIsSelectableAndOthersWaitForAnAnswer() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        fixture.model.consume(.collectionLoaded(collection: SpectroCore.Collection(id: 2, name: "New synthetic collection",
+            samplesPerRow: 3, scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: nil),
+            rows: [], resumeAvailable: false))
+        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+        await host.settleAsync()
+        let created = try #require(host.find("collection.2"))
+        #expect(([created] + host.descendants(created)).contains {
+            host.text($0, "accessibilityValue") == "New synthetic collection" ||
+                host.text($0, "accessibilityLabel")?.contains("New synthetic collection") == true
+        })
+        let before = fixture.engine.calls.count
+        try host.press("collection.1"); await host.settleAsync()
+        #expect(fixture.engine.calls.count == before + 1)
+        #expect(fixture.engine.calls.last == "load:1")
+        #expect(try #require(host.find("collection.1")).value(forKey: "accessibilityEnabled") as? Bool == false)
     }
 }

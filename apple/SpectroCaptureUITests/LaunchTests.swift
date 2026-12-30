@@ -123,7 +123,7 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor func testQuitReopenResumeAndFinish() throws {
-        let (app, _) = try fixture()
+        let (app, folder) = try fixture()
         defer { if app.state != .notRunning { app.terminate() } }
         try openAndLoad(app)
         let version = element(app, "core-version")
@@ -139,6 +139,7 @@ final class LaunchTests: XCTestCase {
         expectCounter(app, "sample 2 of 3")
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        try assertCleanQuit(in: folder)
         app.launch()
         XCTAssertTrue(element(app, "resume").waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "place.use").exists)
@@ -155,6 +156,21 @@ final class LaunchTests: XCTestCase {
         scanRow(app, code: "SC-003", next: nil, keyboard: false)
         try audit(app, "finished")
         assertNoFindings()
+    }
+
+    private func assertCleanQuit(in folder: URL) throws {
+        let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".sqlite") }
+        XCTAssertEqual(files.count, 1)
+        let file = try XCTUnwrap(files.first)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [folder.appendingPathComponent(file).path, "SELECT status FROM session ORDER BY id DESC LIMIT 1;"]
+        let output = Pipe(); process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "interrupted")
     }
 
     @MainActor func testLoadingSampleListTwiceIsRefused() throws {

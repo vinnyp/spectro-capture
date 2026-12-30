@@ -6,6 +6,7 @@ import SwiftUI
 public struct CaptureRootView: View {
     private let model: CaptureModel
     private let chooseURL: CaptureFilePicker
+    private let displayOverride: (() -> DisplayGamut?)?
     @Environment(\.colorScheme) private var scheme
     @FocusState private var captureFocused: Bool
     @FocusState private var tableFocused: Bool
@@ -17,10 +18,12 @@ public struct CaptureRootView: View {
         self.init(model: model, chooseURL: liveCaptureFilePicker)
     }
 
-    init(model: CaptureModel, chooseURL: @escaping CaptureFilePicker) {
+    init(model: CaptureModel, chooseURL: @escaping CaptureFilePicker = liveCaptureFilePicker,
+         displayGamut: (() -> DisplayGamut?)? = nil) {
         DesignFonts.register()
         self.model = model
         self.chooseURL = chooseURL
+        self.displayOverride = displayGamut
     }
 
     private var fileChoice: Bool {
@@ -50,7 +53,7 @@ public struct CaptureRootView: View {
                     }.padding(24)
                     captureArea
                     CaptureSwatchTable(rows: model.rows, currentRowID: model.currentRowID,
-                                       display: display?.gamut)
+                                       display: displayOverride.map { $0() } ?? display?.gamut)
                         .focused($tableFocused).focusEffectDisabled().designFocusRing(tableFocused)
                 }
             }
@@ -87,7 +90,7 @@ public struct CaptureRootView: View {
                             RoundedRectangle(cornerRadius: 6).fill(DesignTokens.color("on-drawer", scheme))
                         }
                     }
-                }.buttonStyle(.plain)
+                }.accessibilityIdentifier("collection.\(collection.id)").buttonStyle(.plain)
                     // The open collection stays readable while others can't be chosen.
                     .disabled(!model.canChooseCollection && model.collection?.id != collection.id)
                     .listRowBackground(DesignTokens.color("drawer", scheme))
@@ -136,7 +139,7 @@ public struct CaptureRootView: View {
             } else if let message = model.finishedNotice {
                 notice(message) {
                     Button(Copy.done) { model.closeFinished(); tableFocused = true }
-                        .buttonStyle(DesignButtonStyle(.primary))
+                        .buttonStyle(DesignButtonStyle(.primary)).accessibilityIdentifier("done")
                 }.accessibilityElement(children: .contain).accessibilityLabel(message.headline).accessibilityIdentifier("finished")
             } else if model.scanAvailable, let row = model.currentRow {
                 HStack(alignment: .bottom, spacing: 24) {

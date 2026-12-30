@@ -8,7 +8,7 @@ import SystemSeams
     public var coreVersion: String { CoreVersion.current }
     public let model: CaptureModel
     private let stream: EngineStream
-    private let sleep: SystemSleepObserver
+    private let sleep: any SleepObserving
 
     public convenience init() {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -23,10 +23,11 @@ import SystemSeams
         defaults.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
 
-    public init(home: URL, support: URL, defaults: UserDefaults) {
+    public init(home: URL, support: URL, defaults: UserDefaults,
+                sleep: any SleepObserving = SystemSleepObserver()) {
         Self.ignoreSavedWindows(in: .standard)
         stream = EngineStream { CaptureEngine.demo(listener: $0) }
-        sleep = SystemSleepObserver()
+        self.sleep = sleep
         model = CaptureModel(stream: stream, facts: SystemMachineFacts(), cues: SystemCuePlayer(),
             announcements: SystemAnnouncer(), home: home, support: support, defaults: defaults, sleep: sleep)
     }
