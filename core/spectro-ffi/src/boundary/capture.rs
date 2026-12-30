@@ -20,6 +20,7 @@ values!(
     LogFromAnotherFile,
     NameTaken,
     PlaceGone,
+    Busy,
     Other
 );
 values!(
@@ -49,6 +50,9 @@ values!(
     ActiveSessionElsewhere,
     Quitting,
     FileMoved,
+    Locked,
+    NoRoom,
+    NoPermission,
     Store,
     NonSpectralUnsupported,
     RawPayloadUnsupported,

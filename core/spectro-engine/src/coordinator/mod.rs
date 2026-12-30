@@ -38,6 +38,9 @@ pub enum Rejection {
     Saving,
     Complete,
     Quitting,
+    Starting,
+    NeedsReopen,
+    EndNotSaved,
     NoSession,
     SessionHalted,
     NotConnected,
@@ -51,6 +54,7 @@ pub enum HaltCause {
     Disconnected,
     Save,
     FileMoved,
+    FileChanged,
     InvalidMeasurement,
     DeviceNotResponding,
     Device(DeviceError),
@@ -119,6 +123,8 @@ pub enum EngineEvent {
         collection: i64,
     },
     ReadyToQuit,
+    /// The save that quitting waited for failed. The app stays open to say so.
+    QuitCancelled,
     Connecting {
         connection: ConnectionId,
         operation: OperationId,
@@ -558,7 +564,8 @@ impl Loop {
             session.halted = true;
             self.scan_row = None;
             if let Some(c) = &mut self.capture {
-                let (row, lost) = (c.current, c.accepted() > 0);
+                // A set being saved is not lost; its answer is still to come.
+                let (row, lost) = (c.current, c.accepted() > 0 && self.saving.is_none());
                 c.halt(self.clock.now());
                 if lost {
                     self.emit(EngineEvent::SamplesDiscarded {
@@ -824,9 +831,11 @@ impl Loop {
                         || self.quitting
                         || !self.jobs.is_empty()
                     {
-                        self.emit(EngineEvent::FileRefused {
-                            path,
-                            reason: FileReason::Other,
+                        let reason = FileReason::Busy;
+                        self.emit(if create {
+                            EngineEvent::CreateRefused { reason }
+                        } else {
+                            EngineEvent::FileRefused { path, reason }
                         });
                         continue;
                     }
@@ -903,12 +912,20 @@ impl Loop {
                     self.submit(Job::Hook(hook), Pending::Hook);
                 }
                 Message::End => {
-                    if self.quitting
-                        || self.uncertain
-                        || self.saving.is_some()
-                        || self.starting.is_some()
-                    {
-                        self.reject(Rejection::Saving);
+                    let ending = self.jobs.values().any(|j| matches!(j, Pending::End));
+                    let refusal = if self.quitting {
+                        Some(Rejection::Quitting)
+                    } else if self.uncertain {
+                        Some(Rejection::NeedsReopen)
+                    } else if self.saving.is_some() || ending {
+                        Some(Rejection::Saving)
+                    } else if self.starting.is_some() {
+                        Some(Rejection::Starting)
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = refusal {
+                        self.reject(reason);
                         continue;
                     }
                     self.cancel_scan();

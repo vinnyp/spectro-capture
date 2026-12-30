@@ -628,13 +628,6 @@ fn every_save_failure_halts_without_advance_or_confirmation() {
         );
         assert_eq!(
             h.next(),
-            EngineEvent::SamplesDiscarded {
-                row: 1,
-                reason: DiscardReason::Halted
-            }
-        );
-        assert_eq!(
-            h.next(),
             EngineEvent::Halted {
                 cause: HaltCause::Save
             }
@@ -752,7 +745,7 @@ fn held_save_rejects_presses_ignores_sleep_and_quit_waits_by_message() {
 }
 #[cfg(feature = "test-controls")]
 #[test]
-fn disconnect_during_held_save_halts_at_once_and_late_answer_changes_nothing() {
+fn a_save_that_finishes_after_a_disconnect_is_still_confirmed() {
     let h = Harness::new(2);
     h.connect();
     h.start();
@@ -763,13 +756,6 @@ fn disconnect_during_held_save_halts_at_once_and_late_answer_changes_nothing() {
     assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
     hold.wait();
     h.engine.disconnect().unwrap();
-    assert_eq!(
-        h.next(),
-        EngineEvent::SamplesDiscarded {
-            row: 1,
-            reason: DiscardReason::Halted
-        }
-    );
     assert_eq!(
         h.next(),
         EngineEvent::Halted {
@@ -790,7 +776,15 @@ fn disconnect_during_held_save_halts_at_once_and_late_answer_changes_nothing() {
     if matches!(event, EngineEvent::StaleResult { .. }) {
         event = h.next();
     }
-    assert_eq!(event, EngineEvent::ReadyToQuit);
+    assert!(matches!(
+        event,
+        EngineEvent::RowSaved {
+            row: 1,
+            next_row: Some(2),
+            ..
+        }
+    ));
+    assert_eq!(h.next(), EngineEvent::ReadyToQuit);
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "1");
     assert_eq!(
         sql(&h.path, "SELECT remembered_item_id FROM collection"),
@@ -817,7 +811,6 @@ fn uncertain_commit_stays_halted_until_close_and_reopen() {
             outcome: SaveOutcome::Unknown
         }
     );
-    assert!(matches!(h.next(), EngineEvent::SamplesDiscarded { .. }));
     assert_eq!(
         h.next(),
         EngineEvent::Halted {
@@ -868,7 +861,6 @@ fn successful_commit_into_moved_file_is_named_and_never_confirmed() {
             outcome: SaveOutcome::InTheMovedFile
         }
     );
-    assert!(matches!(h.next(), EngineEvent::SamplesDiscarded { .. }));
     assert_eq!(
         h.next(),
         EngineEvent::Halted {
@@ -1073,7 +1065,7 @@ fn two_starts_while_writer_is_held_leave_one_active_session() {
 }
 #[cfg(feature = "test-controls")]
 #[test]
-fn late_failed_save_after_disconnect_has_no_confirmation_or_second_halt() {
+fn a_save_that_fails_after_a_disconnect_is_named_and_cancels_the_quit() {
     let h = Harness::new(2);
     h.connect();
     h.start();
@@ -1085,7 +1077,6 @@ fn late_failed_save_after_disconnect_has_no_confirmation_or_second_halt() {
     assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
     hold.wait();
     h.engine.disconnect().unwrap();
-    assert!(matches!(h.next(), EngineEvent::SamplesDiscarded { .. }));
     assert_eq!(
         h.next(),
         EngineEvent::Halted {
@@ -1095,13 +1086,25 @@ fn late_failed_save_after_disconnect_has_no_confirmation_or_second_halt() {
     assert_eq!(h.next(), EngineEvent::Disconnected);
     h.engine.prepare_to_quit().unwrap();
     hold.release();
-    loop {
-        match h.next() {
-            EngineEvent::StaleResult { .. } => {}
-            EngineEvent::ReadyToQuit => break,
-            other => panic!("late reply changed capture: {other:?}"),
-        }
+    let mut event = h.next();
+    if matches!(event, EngineEvent::StaleResult { .. }) {
+        event = h.next();
     }
+    assert!(matches!(
+        event,
+        EngineEvent::SaveRefused {
+            row: 1,
+            outcome: SaveOutcome::Unknown,
+            ..
+        }
+    ));
+    // Already halted, so no second halt; the app stays open until asked again.
+    assert_eq!(h.next(), EngineEvent::QuitCancelled);
+    assert!(h.events.try_recv().is_err());
+    h.engine.prepare_to_quit().unwrap();
+    assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+    // Nothing more is written after an unknown outcome; the next open marks it interrupted.
+    assert_eq!(sql(&h.path, "SELECT status FROM session"), "active");
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
 }
 #[test]
@@ -1259,7 +1262,6 @@ fn unknown_commit_blocks_writes_already_queued_behind_the_save() {
             outcome: SaveOutcome::Unknown
         }
     );
-    assert!(matches!(h.next(), EngineEvent::SamplesDiscarded { .. }));
     assert_eq!(
         h.next(),
         EngineEvent::Halted {
@@ -1354,4 +1356,151 @@ fn unplugging_after_the_last_row_is_not_a_halt() {
     assert_eq!(h.next(), EngineEvent::CaptureComplete { collection: 1 });
     h.engine.disconnect().unwrap();
     assert_eq!(h.next(), EngineEvent::Disconnected);
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn quitting_stays_open_when_the_save_it_waited_for_fails() {
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    h.engine
+        .fail_next_save(spectro_store::Error::VolumeFull)
+        .unwrap();
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    for n in 1..=2 {
+        h.sample(1, n);
+    }
+    h.engine
+        .store_hook(Box::new(move |_| {
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(GUARD);
+        }))
+        .unwrap();
+    entered.recv_timeout(GUARD).unwrap();
+    h.sample(1, 3);
+    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.engine.prepare_to_quit().unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::SaveRefused {
+            row: 1,
+            cause: SaveCause::NoRoom,
+            outcome: SaveOutcome::NotSaved
+        }
+    );
+    assert_eq!(
+        h.next(),
+        EngineEvent::Halted {
+            cause: HaltCause::Save
+        }
+    );
+    assert_eq!(h.next(), EngineEvent::QuitCancelled);
+    h.engine.prepare_to_quit().unwrap();
+    assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+    assert_eq!(sql(&h.path, "SELECT status FROM session"), "ended");
+}
+
+#[test]
+fn ending_is_reported_only_once_the_file_says_so() {
+    use std::io::{BufRead, Write};
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    h.save_row(1);
+    let mut other = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(&h.path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = other.stdin.take().unwrap();
+    writeln!(input, "BEGIN IMMEDIATE; SELECT 'locked';").unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(other.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "locked");
+    h.engine.end_session().unwrap();
+    assert_eq!(
+        h.events.recv_timeout(GUARD).unwrap(),
+        EngineEvent::CommandRejected {
+            reason: Rejection::EndNotSaved
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT status FROM session"), "active");
+    drop(input);
+    other.wait().unwrap();
+    h.engine.end_session().unwrap();
+    assert_eq!(h.next(), EngineEvent::SessionEnded);
+    assert_eq!(sql(&h.path, "SELECT status FROM session"), "ended");
+}
+
+#[test]
+fn a_collection_changed_by_another_tool_stops_the_session_without_a_crash() {
+    let h = Harness::new(3);
+    h.connect();
+    h.start();
+    h.sample(1, 1);
+    let changed = std::process::Command::new("/usr/bin/sqlite3")
+        .arg(&h.path)
+        .arg("UPDATE item SET state='captured' WHERE id=2")
+        .status()
+        .unwrap();
+    assert!(changed.success());
+    h.sample(1, 2);
+    h.sample(1, 3);
+    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    assert!(matches!(h.next(), EngineEvent::RowSaved { row: 1, .. }));
+    assert_eq!(
+        h.next(),
+        EngineEvent::Halted {
+            cause: HaltCause::FileChanged
+        }
+    );
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn a_device_lost_while_the_start_is_pending_halts_the_new_session() {
+    let h = Harness::new(1);
+    h.connect();
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    h.engine
+        .store_hook(Box::new(move |_| {
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(GUARD);
+        }))
+        .unwrap();
+    entered.recv_timeout(GUARD).unwrap();
+    h.engine.start_capture(1, ShellFacts::default()).unwrap();
+    assert!(matches!(h.next(), EngineEvent::PreflightReport { .. }));
+    h.engine.disconnect().unwrap();
+    assert_eq!(h.next(), EngineEvent::Disconnected);
+    release.send(()).unwrap();
+    let mut seen = vec![h.next(), h.next(), h.next()];
+    seen.retain(|e| !matches!(e, EngineEvent::StaleResult { .. }));
+    if seen.len() < 3 {
+        seen.push(h.next());
+    }
+    assert!(matches!(seen[0], EngineEvent::CaptureStarted { .. }));
+    assert_eq!(
+        seen[2],
+        EngineEvent::Halted {
+            cause: HaltCause::Disconnected
+        }
+    );
+}
+
+#[test]
+fn a_session_already_under_way_keeps_its_elapsed_time() {
+    let (_dir, _w, capture) = pure_capture(1);
+    let mut session = capture.session.clone();
+    session.elapsed_ms = 60_000;
+    let again =
+        spectro_engine::capture::Capture::new(capture.collection, session, Duration::ZERO).unwrap();
+    assert_eq!(again.elapsed_ms(Duration::from_secs(4)), 64_000);
 }

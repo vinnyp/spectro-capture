@@ -96,6 +96,8 @@ impl Worker {
                                 Job::CreateCollection { .. }
                                     | Job::StartSession { .. }
                                     | Job::Save { .. }
+                                    | Job::EndSession { .. }
+                                    | Job::InterruptSession { .. }
                             );
                         #[cfg(feature = "test-controls")]
                         let result = if blocked {

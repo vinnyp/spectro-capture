@@ -18,6 +18,8 @@ pub enum FileReason {
     LogFromAnotherFile,
     NameTaken,
     PlaceGone,
+    /// A session is capturing, or the file is still answering an earlier request.
+    Busy,
     Other,
 }
 impl From<&s::Error> for FileReason {
@@ -84,6 +86,9 @@ pub enum CaptureReason {
     ActiveSessionElsewhere,
     Quitting,
     FileMoved,
+    Locked,
+    NoRoom,
+    NoPermission,
     Store,
     NonSpectralUnsupported,
     RawPayloadUnsupported,
@@ -363,12 +368,14 @@ impl Loop {
                             samples_needed: needed,
                         });
                         self.emit(EngineEvent::SessionStarted { identity });
-                        if self
+                        // The device may have gone, or been swapped, while the file answered.
+                        let same = self
                             .connection
                             .as_ref()
                             .and_then(|c| c.state.as_ref())
-                            .is_none()
-                        {
+                            .zip(self.session.as_ref())
+                            .is_some_and(|(now, s)| s.identity.same_device(&now.identity));
+                        if !same {
                             self.halt(HaltCause::Disconnected);
                         }
                     }
@@ -382,8 +389,16 @@ impl Loop {
                             s::Error::ActiveSessionElsewhere => {
                                 CaptureReason::ActiveSessionElsewhere
                             }
-                            s::Error::FileMoved => CaptureReason::FileMoved,
-                            _ => CaptureReason::Store,
+                            s::Error::FileMoved
+                            | s::Error::CommittedFileMoved
+                            | s::Error::FileMovedDuringCommit => CaptureReason::FileMoved,
+                            _ if self.uncertain => CaptureReason::NeedsReopen,
+                            ref e => match e.write_failure() {
+                                Some(s::WriteFailure::Locked) => CaptureReason::Locked,
+                                Some(s::WriteFailure::NoRoom) => CaptureReason::NoRoom,
+                                Some(s::WriteFailure::NoPermission) => CaptureReason::NoPermission,
+                                _ => CaptureReason::Store,
+                            },
                         },
                     }),
                     _ => unreachable!(),
@@ -398,26 +413,26 @@ impl Loop {
                     Ok(Answer::SavePostReadFailed(e)) => (Err(e), true),
                     other => (other, false),
                 };
+                // The answer is reported even after a halt: it is the only word on this reading.
+                let capture = self.capture.as_mut().expect("a save has its capture");
                 match answer {
-                    Ok(Answer::Saved { remembered })
-                        if self
-                            .capture
-                            .as_ref()
-                            .is_some_and(|c| c.state == State::Saving && c.current == row) =>
-                    {
-                        let capture = self.capture.as_mut().unwrap();
-                        let next = capture.saved(remembered, self.clock.now());
+                    Ok(Answer::Saved { remembered }) => {
                         let collection = capture.collection.id;
+                        let next = capture.saved(remembered, self.clock.now());
                         self.emit(EngineEvent::RowSaved {
                             row,
                             color,
                             spread,
-                            next_row: next,
+                            next_row: next.unwrap_or(None),
                         });
-                        if next.is_none() {
-                            // Finished: a later disconnect is not a halt, and another may start.
-                            self.session = None;
-                            self.emit(EngineEvent::CaptureComplete { collection });
+                        match next {
+                            Ok(Some(_)) => {}
+                            Ok(None) => {
+                                // Finished: a later disconnect is not a halt, and another may start.
+                                self.session = None;
+                                self.emit(EngineEvent::CaptureComplete { collection });
+                            }
+                            Err(_) => self.halt(HaltCause::FileChanged),
                         }
                     }
                     Err(e) => {
@@ -430,26 +445,32 @@ impl Loop {
                             };
                         }
                         self.uncertain = outcome == SaveOutcome::Unknown;
-                        if self
-                            .capture
-                            .as_ref()
-                            .is_some_and(|c| c.state == State::Saving && c.current == row)
-                        {
-                            self.emit(EngineEvent::SaveRefused {
-                                row,
-                                cause,
-                                outcome,
-                            });
-                            self.halt(HaltCause::Save);
+                        // SaveRefused says what became of the set; "discarded" could be untrue.
+                        capture.discard();
+                        self.emit(EngineEvent::SaveRefused {
+                            row,
+                            cause,
+                            outcome,
+                        });
+                        self.halt(HaltCause::Save);
+                        if self.quitting {
+                            self.quitting = false;
+                            self.emit(EngineEvent::QuitCancelled);
                         }
                     }
-                    _ => {}
+                    _ => unreachable!(),
                 }
             }
             Pending::End => {
-                self.capture = None;
-                self.session = None;
-                self.emit(EngineEvent::SessionEnded);
+                if answer.is_err() {
+                    // Still active in the file: ending can be asked for again, and the next
+                    // open marks it interrupted.
+                    self.reject(Rejection::EndNotSaved);
+                } else {
+                    self.capture = None;
+                    self.session = None;
+                    self.emit(EngineEvent::SessionEnded);
+                }
             }
             Pending::QuitWrite => {
                 self.submit(Job::Close, Pending::QuitClose);

@@ -9,6 +9,8 @@ pub enum CaptureError {
     ModesDiffer,
     InvalidColor,
     NoPendingRow,
+    /// Another tool changed the collection while it was being scanned.
+    QueueChanged,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -70,6 +72,7 @@ impl Capture {
         else {
             return Err(CaptureError::NoPendingRow);
         };
+        let elapsed = u64::try_from(session.elapsed_ms).unwrap_or(0);
         Ok(Self {
             collection,
             session,
@@ -77,7 +80,7 @@ impl Capture {
             state: State::Waiting,
             guard_count: 0,
             samples: vec![],
-            elapsed: Duration::ZERO,
+            elapsed: Duration::from_millis(elapsed),
             since: Some(now),
         })
     }
@@ -297,7 +300,13 @@ impl Capture {
             derived,
         })
     }
-    pub fn saved(&mut self, remembered: Option<i64>, now: Duration) -> Option<i64> {
+    /// The save may finish after a halt: the row is captured either way, and a halt stays.
+    pub fn saved(
+        &mut self,
+        remembered: Option<i64>,
+        now: Duration,
+    ) -> Result<Option<i64>, CaptureError> {
+        self.samples.clear();
         self.collection
             .items
             .iter_mut()
@@ -305,18 +314,21 @@ impl Capture {
             .unwrap()
             .state = c::ItemState::Captured;
         let next = c::next_pending(&self.collection.items, Some(self.current));
-        assert_eq!(next, remembered, "writer and capture queue disagree");
+        if next != remembered {
+            return Err(CaptureError::QueueChanged);
+        }
         self.collection.remembered_item_id = remembered;
-        self.samples.clear();
         if let Some(row) = next {
             self.current = row;
-            self.state = State::Waiting;
+            if self.state != State::Halted {
+                self.state = State::Waiting;
+            }
         } else {
             if let Some(s) = self.since.take() {
                 self.elapsed += now.saturating_sub(s);
             }
             self.state = State::Complete;
         }
-        next
+        Ok(next)
     }
 }
