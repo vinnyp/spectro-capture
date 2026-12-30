@@ -1,0 +1,593 @@
+import Testing
+import Foundation
+import CoreGraphics
+import Observation
+import Synchronization
+import SpectroCore
+import SystemSeams
+@testable import SpectroUI
+
+@MainActor private final class RecordingEngine: CaptureEngineCalling {
+    var calls: [String] = []
+    var starts: [ShellFacts] = []
+    var fail = false
+    private func call(_ name: String) throws {
+        calls.append(name)
+        if fail { throw EngineError.Fatal }
+    }
+    func createFile(path: String, lock: String) throws { try call("create:\(path):\(lock)") }
+    func openFile(path: String, lock: String) throws { try call("open:\(path):\(lock)") }
+    func connect(device: String, initiator: Initiator) throws { try call("connect:\(device)") }
+    func disconnect() throws { try call("disconnect") }
+    func startCapture(collection: Int64, facts: ShellFacts) throws {
+        starts.append(facts); try call("start:\(collection)")
+    }
+    func trigger() throws { try call("press") }
+    func loadCollection(id: Int64) throws { try call("load:\(id)") }
+    func createCollection(name: String, rows: [NewItem]) throws { try call("collection:\(name):\(rows.count)") }
+    func systemWillSleep() throws { try call("sleep") }
+    func prepareToQuit() throws { try call("quit") }
+}
+private final class Facts: MachineFacts, Sendable {
+    struct State { var free: UInt64? = 2_000_000_000; var muted: Bool? = false; var urls: [URL] = [] }
+    let state = Mutex(State())
+    func freeBytes(at url: URL) -> UInt64? { state.withLock { $0.urls.append(url); return $0.free } }
+    func outputMuted() -> Bool? { state.withLock { $0.muted } }
+}
+@MainActor private final class Feedback: CuePlaying, Announcing {
+    struct Announcement { let text: String; let time: ContinuousClock.Instant; let interrupting: Bool }
+    var cues: [Cue] = []
+    var announcements: [Announcement] = []
+    var order: [String] = []
+    func play(_ cue: Cue) { cues.append(cue); order.append("cue:\(cue)") }
+    func announce(_ text: String, interrupting: Bool) {
+        announcements.append(Announcement(text: text, time: .now, interrupting: interrupting))
+        order.append("announce:\(text)")
+    }
+}
+@MainActor private final class Sleep: SleepObserving {
+    var action: (@MainActor () -> Void)?
+    func onWillSleep(_ action: @escaping @MainActor () -> Void) { self.action = action }
+}
+
+@MainActor private final class Harness {
+    let root: URL
+    let home: URL
+    let support: URL
+    let defaults: UserDefaults
+    let suite: String
+    let engine = RecordingEngine()
+    let facts = Facts()
+    let feedback = Feedback()
+    let sleep = Sleep()
+    let model: CaptureModel
+    init(remembered: Bool = false) throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("capture-model-\(UUID().uuidString)")
+        home = root.appendingPathComponent("home"); support = home.appendingPathComponent("Library/Application Support/SpectroCapture")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        suite = "CaptureModelTests.\(UUID().uuidString)"; defaults = UserDefaults(suiteName: suite)!
+        if remembered { defaults.set(home.appendingPathComponent("old.sqlite").path, forKey: CaptureModel.rememberedPathKey) }
+        model = CaptureModel(engine: engine, facts: facts, cues: feedback, announcements: feedback,
+            home: home, support: support, defaults: defaults, sleep: sleep)
+    }
+    func cleanup() { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+    func ready(count: Int = 2, resume: Bool = false) {
+        model.consume(.fileReady(path: model.suggestedPath.path, collections: []))
+        model.consume(.collectionLoaded(collection: collection(), rows: (1...count).map(row), resumeAvailable: resume))
+    }
+    func start() {
+        ready(); model.connectDemo(); model.consume(.connecting(connection: 1, operation: 1))
+        model.consume(.connected(connection: 1, state: deviceState)); model.start()
+        model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+    }
+}
+private func collection() -> SpectroCore.Collection {
+    SpectroCore.Collection(id: 1, name: "Synthetic", samplesPerRow: 3, scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: 1)
+}
+private func row(_ id: Int) -> LoadedRow {
+    LoadedRow(id: Int64(id), position: Int64(id), code: "SYN-\(id)", name: "Synthetic \(id)", state: .pending, color: nil)
+}
+private let color = RowColor(l: 50, a: 20, b: 30, c: 36, h: 56, xyz: [60, 30, 5], outsideSrgb: true)
+private let deviceState = DeviceState(identity: DeviceIdentity(kind: .simulated, model: "Demo Device", serial: "DEMO-0001", firmware: nil), batteryPercent: 100, calibration: .notDue, modes: [.m0])
+
+@MainActor @Test func locationIsFirstAndOnlyFileReadyRemembersPath() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    #expect(h.model.state == .choosingPlace)
+    #expect(h.model.locationNotice.id == "DF.E13")
+    #expect(h.model.locationNotice.body.contains(h.home.appendingPathComponent("SpectroCapture/SpectroCapture.sqlite").path))
+    #expect(h.engine.calls.isEmpty)
+    h.model.choosePlace()
+    #expect(h.model.state == .opening)
+    #expect(h.defaults.string(forKey: CaptureModel.rememberedPathKey) == nil)
+    #expect(FileManager.default.fileExists(atPath: h.home.appendingPathComponent("SpectroCapture").path))
+    #expect(h.engine.calls.first?.contains(h.support.appendingPathComponent("ownership.lock").path) == true)
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: []))
+    #expect(h.defaults.string(forKey: CaptureModel.rememberedPathKey) == h.model.suggestedPath.path)
+    #expect(h.model.state == .ready)
+    let again = CaptureModel(engine: h.engine, facts: h.facts, cues: h.feedback, announcements: h.feedback,
+        home: h.home, support: h.support, defaults: h.defaults)
+    #expect(again.state == .opening)
+    #expect(h.engine.calls.last?.hasPrefix("open:") == true)
+}
+
+private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .damaged, .noPermission, .noRoom,
+    .secondCopyRunning, .lockUnavailable, .logFromAnotherFile, .nameTaken, .placeGone, .busy, .other]
+@MainActor @Test func everyFileRefusalIsNamedAndHasNoScan() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    var messages: Set<String> = []
+    for reason in fileReasons {
+        h.model.consume(.fileRefused(path: h.home.appendingPathComponent("existing.sqlite").path, reason: reason))
+        #expect(h.model.state == .refused(reason)); #expect(!h.model.scanAvailable)
+        #expect(h.model.shortcuts.isEmpty)
+        let notice = try #require(h.model.notice)
+        #expect(!notice.headline.isEmpty); #expect(!notice.actions.contains("Check for updates"))
+        messages.insert(notice.headline + notice.body)
+        if reason == .secondCopyRunning { #expect(notice.id == "DF.E10"); #expect(notice.body == Copy.dfE10.body) }
+        if reason == .newerFormat { #expect(notice.id == "DF.E1"); #expect(notice.headline == Copy.dfE1.headline) }
+        h.model.tryAgain(); #expect(h.model.state == .opening)
+    }
+    #expect(messages.count == fileReasons.count - 1) // Missing and place-gone share the known facts.
+}
+
+@MainActor @Test func creationVariantsAndOwnedFolderCleanup() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    for reason in fileReasons {
+        h.model.choosePlace()
+        h.model.consume(.createRefused(reason: reason))
+        #expect(h.model.state == .creationRefused(reason))
+        #expect(h.model.notice?.id == "DF.E37")
+        #expect(h.model.notice?.body.hasSuffix("Nothing was created. Choose another place to keep your colours.") == true)
+        #expect(h.model.notice?.actions.contains(Copy.openThatFile) == (reason == .nameTaken))
+        #expect(h.defaults.string(forKey: CaptureModel.rememberedPathKey) == nil)
+        #expect(!FileManager.default.fileExists(atPath: h.home.appendingPathComponent("SpectroCapture").path))
+        h.model.tryAgain(); #expect(h.model.state == .opening)
+        h.model.consume(.createRefused(reason: .other))
+    }
+    let folder = h.home.appendingPathComponent("SpectroCapture")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    h.model.choosePlace(); h.model.consume(.createRefused(reason: .other))
+    #expect(FileManager.default.fileExists(atPath: folder.path)) // Pre-existing empty folders are foreign.
+}
+
+@MainActor @Test func failedCreationKeepsNonemptyOwnedFolderAndChosenFolders() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.model.choosePlace()
+    let folder = h.model.suggestedPath.deletingLastPathComponent()
+    try Data([1]).write(to: folder.appendingPathComponent("keep"))
+    h.model.consume(.createRefused(reason: .other))
+    #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("keep").path))
+    let chosen = h.root.appendingPathComponent("chosen")
+    try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: false)
+    h.model.choosePlace(chosen); h.model.consume(.createRefused(reason: .nameTaken))
+    #expect(FileManager.default.fileExists(atPath: chosen.path))
+    h.model.openOther(chosen.appendingPathComponent("SpectroCapture.sqlite"))
+    #expect(h.engine.calls.last?.hasPrefix("open:") == true)
+}
+
+@MainActor @Test func missingHomeReportsRealFilesystemFailure() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    let model = CaptureModel(engine: h.engine, facts: h.facts, cues: h.feedback, announcements: h.feedback,
+        home: h.root.appendingPathComponent("absent/home"), support: h.support, defaults: h.defaults)
+    model.choosePlace()
+    #expect(model.state == .creationRefused(.placeGone))
+    #expect(h.engine.calls.isEmpty)
+}
+
+@MainActor @Test func readyDeviceChoiceResumeAndFreshFacts() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: []))
+    #expect(!h.model.canStart); #expect(h.model.collection == nil)
+    h.ready(resume: true)
+    #expect(h.model.resumeNotice?.headline == Copy.captureE25.headline)
+    #expect(h.model.resumeNotice?.body.contains("You'll start again at SYN-1.") == true)
+    #expect(h.model.resumeNotice?.body.contains("0 scanned") == false)
+    #expect(!h.model.canStart); #expect(h.model.startDisabledReason == Copy.deviceE35.headline)
+    h.model.start(); #expect(h.engine.starts.isEmpty)
+    h.model.connectDemo(); #expect(h.engine.calls.last == "connect:demo")
+    h.model.consume(.connecting(connection: 1, operation: 1))
+    #expect(h.model.device == .connecting); #expect(!h.model.canStart)
+    h.model.consume(.connected(connection: 1, state: deviceState))
+    #expect(h.model.canStart); #expect(h.model.demoInUse)
+    h.model.start(); #expect(h.engine.starts.last?.freeBytes == 2_000_000_000)
+    h.facts.state.withLock { $0.free = nil; $0.muted = true }
+    h.model.start(); #expect(h.engine.starts.last?.freeBytes == nil); #expect(h.engine.starts.last?.outputMuted == true)
+    #expect(h.facts.state.withLock { $0.urls } == [h.model.suggestedPath, h.model.suggestedPath])
+    h.model.disconnect(); #expect(h.engine.calls.last == "disconnect")
+    h.model.consume(.disconnected); #expect(!h.model.demoInUse); #expect(h.model.device == .none)
+}
+
+@MainActor @Test func blockingChecksRecheckAndPreserveReport() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    for check in 0..<4 {
+        let report = PreflightReport(battery: check == 0 ? .block : .pass, calibration: check == 1 ? .block : .unknown,
+            authorization: check == 2 ? .block : .notApplicableSimulated, storage: check == 3 ? .block : .warn, mutedAudio: true)
+        h.model.consume(.preflightReport(report: report)); #expect(h.model.state == .blocked)
+        #expect(h.model.preflight == report); #expect(!h.model.scanAvailable)
+        let before = h.engine.starts.count; h.model.checkAgain(); #expect(h.engine.starts.count == before + 1)
+        h.model.consume(.captureRefused(reason: .preflightBlocked)); #expect(h.model.state == .blocked)
+    }
+    h.model.consume(.preflightReport(report: PreflightReport(battery: .warn, calibration: .unknown,
+        authorization: .notApplicableSimulated, storage: .pass, mutedAudio: false)))
+    #expect(h.model.state == .ready)
+}
+
+@MainActor @Test func fullRowFeedbackAndColorOnlyAfterSave() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(h.model.shortcuts == [CaptureShortcut(key: "Return", requiresCaptureFocus: true)])
+    #expect(h.model.rows[0].color == nil)
+    for count: UInt8 in 1...3 {
+        h.model.press(); h.model.consume(.triggerAccepted(connection: 1, operation: UInt64(count)))
+        #expect(h.model.state == .capturing(.scanning))
+        h.model.consume(.sampleAccepted(row: 1, accepted: count, needed: 3))
+        #expect(h.model.rows[0].color == nil); #expect(h.model.rows[0].state == .pending)
+        #expect(h.model.accepted == count)
+    }
+    h.model.consume(.savingRow(row: 1)); #expect(h.model.state == .capturing(.saving))
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted])
+    let original = h.model.rows[0]
+    h.model.consume(.rowSaved(row: 1, color: color, spread: 0.2, nextRow: 2))
+    #expect(h.model.rows[0] === original); #expect(original.color == color)
+    #expect(original.state == .captured); #expect(original.spread == 0.2)
+    #expect(h.model.rows[1].color == nil); #expect(h.model.currentRowID == 2)
+    #expect(h.model.state == .capturing(.waiting))
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .rowSaved])
+    #expect(h.feedback.order == ["cue:sampleAccepted", "announce:Sample 1 of 3.", "cue:sampleAccepted",
+        "announce:Sample 2 of 3.", "cue:rowSaved", "announce:SYN-1 saved. Next, SYN-2."])
+    #expect(h.feedback.announcements.allSatisfy { !$0.interrupting && $0.text.count < 50 })
+    #expect(h.feedback.announcements.map(\.time).sorted() == h.feedback.announcements.map(\.time))
+}
+
+@MainActor @Test func pressesDuringScanAndSaveAreForwardedForEveryRejection() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    for activity in [EngineEvent.triggerAccepted(connection: 1, operation: 1), .savingRow(row: 1)] {
+        h.model.consume(activity)
+        let before = h.engine.calls.filter { $0 == "press" }.count
+        for _ in 0..<5 {
+            h.model.press(); h.model.consume(.triggerRejected(reason: activity == .savingRow(row: 1) ? .saving : .scanInFlight))
+        }
+        #expect(h.engine.calls.filter { $0 == "press" }.count == before + 5)
+    }
+    #expect(h.feedback.cues == Array(repeating: .pressRejected, count: 10))
+    h.model.consume(.halted(cause: .disconnected))
+    let before = h.engine.calls.count; h.model.press(); #expect(h.engine.calls.count == before)
+    #expect(h.model.shortcuts.isEmpty)
+}
+
+@MainActor @Test func lateSaveUpdatesOnlyItsRowAndNeverResumesHaltedCapture() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    h.model.consume(.halted(cause: .disconnected))
+    let notice = h.model.notice
+    h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: 2))
+    #expect(h.model.rows[0].state == .captured); #expect(h.model.rows[0].color == color)
+    #expect(h.model.rows[1].color == nil); #expect(h.model.state == .halted)
+    #expect(h.model.currentRowID == 1); #expect(h.model.notice == notice)
+    #expect(h.feedback.cues == [.stopped, .rowSaved])
+    h.model.consume(.captureComplete(collection: 1, captured: 1, elapsedMs: 3000, chainCaptured: 1))
+    #expect(h.model.state == .finished)
+}
+
+@MainActor @Test func allSaveCausesAndOutcomesRemainVisibleAfterHalt() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    let causes: [SaveCause] = [.locked, .noRoom, .noPermission, .io, .fileMoved, .other]
+    let outcomes: [SaveOutcome] = [.notSaved, .unknown, .inTheMovedFile]
+    let sentences = [TemporaryCopy.notSaved, TemporaryCopy.unknown, TemporaryCopy.inTheMovedFile]
+    #expect(Set(sentences).count == 3)
+    for cause in causes {
+        for (index, outcome) in outcomes.enumerated() {
+            h.model.consume(.halted(cause: .disconnected))
+            h.model.consume(.saveRefused(row: 1, cause: cause, outcome: outcome))
+            let text = try #require(h.model.notice?.headline)
+            #expect(text.contains(sentences[index]))
+            for other in sentences where other != sentences[index] { #expect(!text.contains(other)) }
+            #expect(!text.contains("kept safe")); #expect(h.model.state == .halted)
+            #expect(h.model.rows[0].color == nil); #expect(h.model.currentRowID == 1)
+            #expect(h.feedback.cues.last == .stopped)
+            #expect(h.feedback.announcements.last?.interrupting == true)
+        }
+    }
+}
+
+@MainActor @Test func completionUsesCollectionCountAndChainRate() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    h.model.consume(.captureComplete(collection: 1, captured: 10, elapsedMs: 3_600_000, chainCaptured: 2))
+    #expect(h.model.state == .finished); #expect(!h.model.scanAvailable)
+    #expect(h.model.captured == 10); #expect(h.model.chainCaptured == 2)
+    #expect(h.model.finishedNotice?.headline.contains("10 swatches") == true)
+    #expect(h.model.finishedNotice?.body == "That's 2 an hour. Everything else is in your collection.")
+    let before = h.engine.calls.count; h.model.press(); #expect(h.engine.calls.count == before)
+}
+
+@MainActor @Test func quitWaitsInEveryStateAndCancellationNeverQuits() throws {
+    let states: [CaptureState] = [.choosingPlace, .opening, .refused(.missing), .creationRefused(.noRoom),
+        .ready, .blocked, .capturing(.waiting), .capturing(.scanning), .capturing(.saving), .halted, .finished]
+    for state in states {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        switch state {
+        case .choosingPlace: break // A separate clean harness exercises this below.
+        case .opening: h.model.consume(.fileRefused(path: h.model.suggestedPath.path, reason: .missing)); h.model.tryAgain()
+        case .refused: h.model.consume(.fileRefused(path: h.model.suggestedPath.path, reason: .missing))
+        case .creationRefused: h.model.consume(.createRefused(reason: .noRoom))
+        case .ready: h.ready()
+        case .blocked: h.model.consume(.preflightReport(report: PreflightReport(battery: .block, calibration: .pass, authorization: .notApplicableSimulated, storage: .pass, mutedAudio: false)))
+        case .capturing(.scanning): h.model.consume(.triggerAccepted(connection: 1, operation: 1))
+        case .capturing(.saving): h.model.consume(.savingRow(row: 1))
+        case .halted: h.model.consume(.halted(cause: .save))
+        case .finished: h.model.consume(.captureComplete(collection: 1, captured: 2, elapsedMs: 3000, chainCaptured: 2))
+        default: break
+        }
+        var results: [Bool] = []
+        h.model.requestQuit { results.append($0) }
+        #expect(h.model.state == .quitting); #expect(results.isEmpty); #expect(h.engine.calls.last == "quit")
+        h.model.consume(.readyToQuit); #expect(results == [true])
+    }
+    let h = try Harness(); defer { h.cleanup() }
+    var results: [Bool] = []; h.model.requestQuit { results.append($0) }
+    #expect(results.isEmpty); h.model.consume(.readyToQuit); #expect(results == [true])
+    let cancelled = try Harness(); defer { cancelled.cleanup() }; cancelled.start()
+    var cancelledResults: [Bool] = []
+    cancelled.model.requestQuit { cancelledResults.append($0) }
+    cancelled.model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
+    #expect(cancelled.model.state == .quitting)
+    cancelled.model.consume(.quitCancelled)
+    #expect(cancelled.model.state == .halted); #expect(cancelledResults == [false])
+    #expect(cancelled.model.notice?.headline.contains(TemporaryCopy.notSaved) == true)
+    cancelled.model.consume(.readyToQuit); #expect(cancelledResults == [false])
+}
+
+@MainActor @Test func fatalOffersOnlyReopenAndNoEngineCalls() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    h.model.consume(.fatal)
+    #expect(h.model.state == .fatal); #expect(h.model.notice?.headline == TemporaryCopy.fatal)
+    #expect(h.model.notice?.actions.isEmpty == true); #expect(h.model.shortcuts.isEmpty)
+    let before = h.engine.calls.count
+    h.model.press(); h.model.start(); h.model.connectDemo(); h.model.disconnect(); h.model.willSleep()
+    h.model.choosePlace(); h.model.openOther(h.model.suggestedPath); h.model.tryAgain(); h.model.checkAgain()
+    h.model.loadCollection(1); h.model.createCollection(name: "Ignored", rows: [])
+    h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: 2))
+    #expect(h.engine.calls.count == before); #expect(h.model.rows[0].color == nil)
+    var quit: Bool?; h.model.requestQuit { quit = $0 }; #expect(quit == true)
+}
+
+@MainActor @Test func sleepAndCommandFailuresReachModel() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    h.sleep.action?(); #expect(h.engine.calls.last == "sleep")
+    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep)); #expect(h.model.accepted == 0)
+    h.engine.fail = true; h.model.press(); #expect(h.model.state == .fatal)
+}
+
+@MainActor @Test func rowMarksFollowDisplayAndLoadedValuesAreVisible() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    #expect(h.model.rows[0].marks(display: nil) == [.no_value])
+    h.model.consume(.collectionLoaded(collection: collection(), rows: [LoadedRow(id: 1, position: 1, code: "SYN", name: nil, state: .captured, color: color)], resumeAvailable: false))
+    let row = h.model.rows[0]
+    #expect(row.lab == LabD50(l: 50, a: 20, b: 30))
+    #expect(row.marks(display: nil) == [.simulated, .outside_srgb, .cannot_show])
+    let display = DisplayGamut(colorSpace: CGColorSpace(name: CGColorSpace.rommrgb))
+    #expect(display != nil)
+    #expect(row.marks(display: display) == [.simulated, .outside_srgb])
+}
+
+@MainActor @Test func saveInFiveThousandRowsDoesNotInvalidateOtherRows() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready(count: 5000)
+    let untouched = h.model.rows[1], saved = h.model.rows[4999]
+    let otherChanges = Mutex(0), savedChanges = Mutex(0)
+    withObservationTracking { _ = untouched.color; _ = untouched.state } onChange: { otherChanges.withLock { $0 += 1 } }
+    withObservationTracking { _ = saved.color; _ = saved.state } onChange: { savedChanges.withLock { $0 += 1 } }
+    let start = ContinuousClock.now
+    h.model.consume(.rowSaved(row: 5000, color: color, spread: nil, nextRow: nil))
+    let duration = start.duration(to: .now)
+    #expect(duration < .milliseconds(250))
+    #expect(h.model.rows.count == 5000); #expect(h.model.rows[4999] === saved)
+    #expect(otherChanges.withLock { $0 } == 0); #expect(savedChanges.withLock { $0 } == 1)
+    #expect(saved.color == color); #expect(untouched.color == nil)
+}
+
+private let repository = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+private func copyTable(_ domain: String) throws -> [String: [String]] {
+    let text = try String(contentsOf: repository.appendingPathComponent("docs/product/\(domain)/prd-\(domain)-copy.md"), encoding: .utf8)
+    return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
+        let fields = line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard fields.count >= 7, fields[1].hasPrefix("E"), Int(fields[1].dropFirst()) != nil else { return nil }
+        return (fields[1], Array(fields[3...5]))
+    })
+}
+
+@Test func approvedCaptureStringsEqualMarkdownTables() throws {
+    let groups: [(String, [(String, Copy.Entry)])] = [
+        ("data-foundation", [("E13", Copy.dfE13), ("E37", Copy.dfE37), ("E1", Copy.dfE1), ("E10", Copy.dfE10)]),
+        ("capture-mode", [("E1", Copy.captureE1), ("E2", Copy.captureE2), ("E15", Copy.captureE15),
+            ("E16", Copy.captureE16), ("E24", Copy.captureE24), ("E25", Copy.captureE25),
+            ("E35", Copy.captureE35), ("E45", Copy.captureE45)]),
+        ("device-management", [("E19", Copy.deviceE19), ("E20", Copy.deviceE20), ("E21", Copy.deviceE21), ("E35", Copy.deviceE35)])]
+    for (domain, entries) in groups {
+        let table = try copyTable(domain)
+        for (id, entry) in entries { #expect([entry.headline, entry.body, entry.actions] == table[id]) }
+    }
+    let device = try String(contentsOf: repository.appendingPathComponent("docs/product/device-management/prd-device-management.md"), encoding: .utf8)
+    #expect(device.contains("\"\(Copy.demoName)\"")); #expect(device.contains("\"\(Copy.demoHelper)\""))
+    let capture = try String(contentsOf: repository.appendingPathComponent("docs/product/capture-mode/prd-capture-mode.md"), encoding: .utf8)
+    #expect(capture.contains("\"\(Copy.start)\"")); #expect(capture.contains("\"\(Copy.scan)\""))
+}
+
+@Test func creationVariantsAreExactApprovedSentences() throws {
+    let body = try #require(copyTable("data-foundation")["E37"]?[1])
+    let variants: [(FileReason, String, String)] = [(.noRoom, "No room: ", " Permission:"),
+        (.noPermission, "Permission: ", " Gone:"), (.placeGone, "Gone: ", " Name taken:"),
+        (.nameTaken, "Name taken: ", " Other:"), (.other, "Other: ", " All variants append:")]
+    let suffix = try #require(body.components(separatedBy: "All variants append: ").last)
+    for (reason, prefix, ending) in variants {
+        let tail = try #require(body.components(separatedBy: prefix).dropFirst().first)
+        let sentence = try #require(tail.components(separatedBy: ending).first)
+        #expect(Copy.creation(reason, path: "/synthetic") == Copy.fill(sentence + " " + suffix, ["path": "/synthetic"]))
+    }
+}
+
+@MainActor @Test func collectionCommandsRefusalsAndCaptureRefusalsAreNamed() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    h.model.createCollection(name: "Synthetic", rows: [NewItem(code: "A", name: nil, alternateCode: nil, alternateName: nil)])
+    #expect(h.engine.calls.last == "collection:Synthetic:1")
+    h.model.consume(.collectionCreated(id: 22)); #expect(h.engine.calls.last == "load:22")
+    h.model.loadCollection(1); #expect(h.engine.calls.last == "load:1")
+    let reasons: [CollectionReason] = [.noFile, .duplicateName, .duplicateCode, .invalid, .notFound, .busy, .fileMoved, .other]
+    for reason in reasons {
+        h.model.consume(.collectionRefused(reason: reason))
+        #expect(h.model.notice?.id == "collection.\(reason)"); #expect(h.model.notice?.headline.isEmpty == false)
+    }
+    let captureReasons: [CaptureReason] = [.noFile, .notConnected, .serialUnknown, .alreadyStarted, .nothingToCapture,
+        .sessionDeviceDiffers, .activeSessionElsewhere, .quitting, .fileMoved, .locked, .noRoom, .noPermission,
+        .store, .nonSpectralUnsupported, .rawPayloadUnsupported, .invalidMeasurement]
+    for reason in captureReasons {
+        h.model.consume(.captureRefused(reason: reason))
+        #expect(h.model.notice?.id == "capture.\(reason)"); #expect(h.model.notice?.headline.isEmpty == false)
+    }
+    h.model.consume(.collectionRefused(reason: .needsReopen)); #expect(h.model.state == .fatal)
+    let second = try Harness(); defer { second.cleanup() }
+    second.model.consume(.captureRefused(reason: .needsReopen)); #expect(second.model.state == .fatal)
+}
+
+@MainActor @Test func everyHaltAndDemoIndicatorState() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    let causes: [HaltCause] = [.disconnected, .save, .fileMoved, .fileChanged, .invalidMeasurement,
+        .deviceNotResponding, .device(error: .UnrecognizedDeviceError)]
+    for cause in causes {
+        h.model.consume(.halted(cause: cause))
+        #expect(h.model.state == .halted); #expect(h.model.notice?.headline.isEmpty == false)
+        #expect(h.model.demoInUse); #expect(h.feedback.cues.last == .stopped)
+    }
+    h.model.consume(.captureStarted(session: 2, collection: 1, resumed: true, currentRow: 1, samplesNeeded: 3))
+    #expect(h.model.demoInUse)
+    h.model.consume(.triggerAccepted(connection: 1, operation: 2)); #expect(h.model.demoInUse)
+    h.model.consume(.savingRow(row: 1)); #expect(h.model.demoInUse)
+    h.model.consume(.captureComplete(collection: 1, captured: 2, elapsedMs: 3000, chainCaptured: 2)); #expect(h.model.demoInUse)
+    h.model.requestQuit { _ in }; #expect(h.model.demoInUse)
+    h.model.consume(.fatal); #expect(h.model.demoInUse)
+}
+
+private enum ModelTestFailure: Error { case deadline(Int) }
+@MainActor private func eventually(line: Int = #line, _ condition: @MainActor () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !condition() {
+        if ContinuousClock.now >= deadline { throw ModelTestFailure.deadline(line) }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@MainActor @Test func realEngineStreamFromEmptyFolderToSavedRow() async throws {
+    let h = try Harness(); defer { h.cleanup() }
+    let clock = TestClock()
+    let stream = EngineStream { CaptureEngine.demoWithTestClock(listener: $0, clock: clock) }
+    defer { try? stream.shutdown() }
+    let model = CaptureModel(stream: stream, facts: h.facts, cues: h.feedback, announcements: h.feedback,
+        home: h.home, support: h.support, defaults: h.defaults)
+    #expect(model.state == .choosingPlace)
+    model.choosePlace(); try await eventually { model.state == .ready }
+    model.createCollection(name: "Synthetic stream", rows: [NewItem(code: "SYN-STREAM", name: nil, alternateCode: nil, alternateName: nil)])
+    try await eventually { model.rows.count == 1 }
+    model.connectDemo(); try await eventually { clock.advance(nanoseconds: 0); return model.device == .connected }
+    model.start(); try await eventually { model.state == .capturing(.waiting) }
+    for accepted: UInt8 in 1...3 {
+        let scheduled = clock.scheduledTasks()
+        model.press(); try await eventually { model.state == .capturing(.scanning) }
+        try await eventually { clock.scheduledTasks() >= scheduled + 2 }
+        clock.advance(nanoseconds: 1_500_000_000)
+        if accepted < 3 { try await eventually { model.accepted == accepted && model.state == .capturing(.waiting) } }
+    }
+    try await eventually { model.state == .finished }
+    #expect(model.rows[0].state == .captured); #expect(model.rows[0].color != nil)
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .rowSaved])
+    var quit: Bool?; model.requestQuit { quit = $0 }; try await eventually { quit != nil }; #expect(quit == true)
+    try stream.shutdown()
+    // Reopening through a fresh engine proves that the confirmed color came from a saved row.
+    let reopenedStream = EngineStream { CaptureEngine.demoWithTestClock(listener: $0, clock: TestClock()) }
+    defer { try? reopenedStream.shutdown() }
+    let reopened = CaptureModel(stream: reopenedStream, facts: h.facts, cues: h.feedback, announcements: h.feedback,
+        home: h.home, support: h.support, defaults: h.defaults)
+    try await eventually { reopened.state == .ready }
+    reopened.loadCollection(try #require(reopened.collections.first?.id))
+    try await eventually { reopened.rows.count == 1 }
+    #expect(reopened.rows[0].color == model.rows[0].color)
+    #expect(reopened.rows[0].state == .captured)
+}
+
+@MainActor @Test func switchingFilesClearsThePreviousCollection() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    h.model.openOther(h.home.appendingPathComponent("other.sqlite"))
+    h.model.consume(.fileReady(path: h.home.appendingPathComponent("other.sqlite").path, collections: []))
+    #expect(h.model.collection == nil); #expect(h.model.rows.isEmpty)
+    #expect(!h.model.resumeAvailable); #expect(h.model.currentRow == nil); #expect(!h.model.canStart)
+}
+
+@MainActor @Test func lateSuccessfulCommandsDoNotLeaveQuitting() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.ready()
+    var results: [Bool] = []
+    h.model.requestQuit { results.append($0) }
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: []))
+    #expect(h.model.state == .quitting)
+    h.model.consume(.collectionLoaded(collection: collection(), rows: [row(1)], resumeAvailable: false))
+    #expect(h.model.state == .quitting)
+    h.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+    #expect(h.model.state == .quitting)
+    var duplicate: Bool?; h.model.requestQuit { duplicate = $0 }; #expect(duplicate == false)
+    h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: nil))
+    #expect(h.model.rows[0].color == color); #expect(h.model.state == .quitting)
+    h.model.consume(.captureComplete(collection: 1, captured: 1, elapsedMs: 3000, chainCaptured: 1))
+    #expect(h.model.state == .quitting); #expect(results.isEmpty)
+    h.model.consume(.readyToQuit); #expect(results == [true])
+}
+
+@Test func calibrationVariantsAndResumeSentencesMatchApprovedCopy() throws {
+    let device = try copyTable("device-management")
+    let e21 = try #require(device["E21"])
+    for entry in [Copy.calibrationDue, Copy.calibrationUnknown] {
+        #expect(e21[0].contains("\"\(entry.headline)\"")); #expect(e21[1].contains("\"\(entry.body)\""))
+    }
+    let capture = try copyTable("capture-mode")
+    let e25 = try #require(capture["E25"]?[1])
+    #expect(e25.contains("Everything the app confirmed is safe."))
+    #expect(Copy.resumeBody(captured: 1, setAside: 1, pending: 1, code: "A") ==
+        "1 scanned, 1 set aside, 1 to go. Everything the app confirmed is safe. You'll start again at A.")
+    #expect(e25.contains("You'll start again at ⟨code⟩."))
+    #expect(try #require(capture["E2"]?[0]).contains(Copy.emptyHeadline))
+}
+
+@MainActor @Test func aFailedSaveSoundsAndSpeaksOnce() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.start()
+    h.model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
+    h.model.consume(.halted(cause: .save))
+    #expect(h.feedback.cues == [.stopped])
+    #expect(h.feedback.announcements.count == 1)
+    #expect(h.model.notice?.headline == TemporaryCopy.save(.noRoom, outcome: .notSaved))
+}
+
+@MainActor @Test func theSimulatedSignOutlastsTheDeviceInASession() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.start()
+    h.model.consume(.halted(cause: .disconnected)); h.model.consume(.disconnected)
+    #expect(h.model.device == .none)
+    #expect(h.model.demoInUse)
+    let idle = try Harness(); defer { idle.cleanup() }
+    idle.ready(); idle.model.connectDemo(); idle.model.consume(.disconnected)
+    #expect(!idle.model.demoInUse)
+}
+
+@MainActor @Test func aStoppedEngineNeverHoldsAQuitOpen() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.start()
+    var answers: [Bool] = []
+    h.model.requestQuit { answers.append($0) }
+    h.model.consume(.fatal)
+    #expect(answers == [true])
+}
+
+@MainActor @Test func openingAFileShowsTheUnfinishedCollectionFirst() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    let done = CollectionSummary(id: 1, name: "Done", total: 2, captured: 2, resumeAvailable: false)
+    let unfinished = CollectionSummary(id: 2, name: "Unfinished", total: 2, captured: 1, resumeAvailable: true)
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: [done, unfinished]))
+    #expect(h.engine.calls == ["load:2"])
+    h.model.consume(.fileReady(path: h.model.suggestedPath.path, collections: [done]))
+    #expect(h.engine.calls.last == "load:1")
+}

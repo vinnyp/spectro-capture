@@ -1,0 +1,98 @@
+import Foundation
+import SpectroCore
+
+// Slice 6 and slice 10 replace this wording with the complete recovery flows.
+public enum TemporaryCopy {
+    public static let fatal = "SpectroCapture must be reopened before you can continue."
+    public static let opening = "Opening your file"
+    public static let saving = "Saving"
+    public static let waiting = "Waiting for the next scan"
+    public static let scanning = "Scanning"
+    public static let authorizationBlocked = "Authorization is blocking capture. Check again before starting."
+    public static let mutedAudio = "Sound output is muted. Turn up the volume to hear capture cues."
+    public static let rejected = "Wait for this scan to finish."
+    public static let stopped = "Capture paused."
+    public static let quitWaiting = "Waiting for the save before quitting."
+    public static let disconnected = "The device disconnected. Reopen SpectroCapture to continue."
+    public static let notResponding = "The device isn't responding. Reopen SpectroCapture to continue."
+    public static let fileMoved = "Your file was moved or is no longer available. Put it back and reopen SpectroCapture. No replacement was created."
+    public static let fileChanged = "Your file changed while it was open. Reopen SpectroCapture before continuing."
+    public static let invalidMeasurement = "The reading could not be used. Reopen SpectroCapture to continue."
+    public static let deviceFailed = "The device reported a problem. Reopen SpectroCapture to continue."
+    public static let notSaved = "The last reading was not saved."
+    public static let unknown = "SpectroCapture cannot tell whether the last reading was saved."
+    public static let inTheMovedFile = "The last reading was saved in the moved file."
+    public static func sample(_ accepted: UInt8, _ needed: UInt8) -> String { "Sample \(accepted) of \(needed)." }
+    public static func saved(_ code: String, next: String?) -> String {
+        next.map { "\(code) saved. Next, \($0)." } ?? "\(code) saved."
+    }
+    public static func file(_ reason: FileReason) -> String {
+        switch reason {
+        case .missing, .placeGone: fileMoved
+        case .notOurs: "This file isn't a SpectroCapture file. Choose a different file."
+        case .damaged: "SpectroCapture could not read this file. Choose a different file."
+        case .noPermission: "SpectroCapture isn't allowed to open this file. Check its permissions and try again."
+        case .noRoom: "There isn't enough disk space to open this file. Free some space and try again."
+        case .lockUnavailable: "SpectroCapture could not secure ownership of this file. Try again."
+        case .logFromAnotherFile: "This file has a log from another file. SpectroCapture has refused to open it."
+        case .nameTaken: "There's already a file with that name. Open it or choose a different file."
+        case .busy: "A file operation is already in progress. Wait and try again."
+        case .other: "SpectroCapture could not open this file. Try again or choose a different file."
+        case .secondCopyRunning: Copy.dfE10.body
+        case .newerFormat: "This version cannot open that file. Your file hasn't been touched."
+        }
+    }
+    public static func save(_ cause: SaveCause, outcome: SaveOutcome) -> String {
+        let fact: String
+        switch outcome {
+        case .notSaved: fact = notSaved
+        case .unknown: fact = unknown
+        case .inTheMovedFile: fact = inTheMovedFile
+        }
+        let reason: String
+        switch cause {
+        case .locked: reason = "Another app is using your file."
+        case .noRoom: reason = "The disk is full."
+        case .noPermission: reason = "SpectroCapture isn't allowed to write to your file."
+        case .io: reason = "The file could not be written."
+        case .fileMoved: reason = "Your file was moved or is no longer available. Put it back."
+        case .other: reason = "The save failed for an unknown reason."
+        }
+        return reason + " " + fact + " Reopen SpectroCapture before continuing."
+    }
+    public static func collection(_ reason: CollectionReason) -> String {
+        switch reason {
+        case .needsReopen: fatal
+        case .noFile: "Open your file before choosing a collection."
+        case .duplicateName: Copy.captureE1.headline
+        case .duplicateCode: "Two swatches have the same code. Use different codes."
+        case .invalid: "The collection could not be created with those details."
+        case .notFound: "That collection could not be found."
+        case .busy: "A collection operation is already in progress."
+        case .fileMoved: fileMoved
+        case .other: "The collection operation failed."
+        }
+    }
+    public static func capture(_ reason: CaptureReason) -> String {
+        switch reason {
+        case .needsReopen: fatal
+        case .noFile: "Open your file before starting capture."
+        case .notConnected: Copy.deviceE35.body
+        case .serialUnknown: "The device hasn't reported its serial number."
+        case .alreadyStarted: "A capture session is already running."
+        case .preflightBlocked: "A readiness check is blocking capture."
+        case .nothingToCapture: Copy.emptyHeadline
+        case .sessionDeviceDiffers: "This session belongs to a different device."
+        case .activeSessionElsewhere: "Another collection has a capture session."
+        case .quitting: quitWaiting
+        case .fileMoved: fileMoved
+        case .locked: "Another app is using your file."
+        case .noRoom: Copy.deviceE20.headline
+        case .noPermission: "SpectroCapture isn't allowed to write to your file."
+        case .store: "Capture could not start because the file operation failed."
+        case .nonSpectralUnsupported: "This build cannot capture readings without spectral data."
+        case .rawPayloadUnsupported: "This build cannot keep that instrument's archived data."
+        case .invalidMeasurement: invalidMeasurement
+        }
+    }
+}

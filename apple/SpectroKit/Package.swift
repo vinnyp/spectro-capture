@@ -18,7 +18,7 @@ let package = Package(
         .target(name: "SystemSeamsTesting", dependencies: ["SystemSeams", "SpectroCore"]),
         .target(name: "SpectroUI", dependencies: ["SpectroCore", "SystemSeams"], resources: [.copy("Resources")]),
         .testTarget(name: "SystemSeamsTests", dependencies: ["SystemSeams", "SystemSeamsTesting"]),
-        .testTarget(name: "SpectroUITests", dependencies: ["SpectroUI"]),
+        .testTarget(name: "SpectroUITests", dependencies: ["SpectroUI", "SpectroCore", "SystemSeams", "SystemSeamsTesting"]),
         .testTarget(name: "SpectroCoreTests", dependencies: ["SpectroCore"]),
         .testTarget(name: "BoundaryTests", dependencies: ["SpectroCore", "SystemSeamsTesting"]),
     ],

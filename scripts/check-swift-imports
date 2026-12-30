@@ -14,7 +14,7 @@ PACKAGE_DEPS = {
     "SystemSeamsTesting": {"SystemSeams", "SpectroCore"},
     "SpectroUI": {"SpectroCore", "SystemSeams"},
     "SpectroCoreTests": {"SpectroCore"},
-    "SpectroUITests": {"SpectroUI"},
+    "SpectroUITests": {"SpectroUI", "SpectroCore", "SystemSeams", "SystemSeamsTesting"},
     "SystemSeamsTests": {"SystemSeams", "SystemSeamsTesting"},
     "BoundaryTests": {"SpectroCore", "SystemSeamsTesting"},
 }
