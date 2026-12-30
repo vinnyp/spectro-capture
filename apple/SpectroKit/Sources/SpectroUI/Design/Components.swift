@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct SampleCounter: View {
-    public enum Activity: Sendable { case waiting, scanning, failed }
+    public enum Activity: Sendable { case waiting, scanning, saving, failed }
     public let total: Int
     public let accepted: Int
     public let activity: Activity
@@ -13,7 +13,7 @@ public struct SampleCounter: View {
     private func outline(_ index: Int) -> String {
         guard index == accepted else { return "control-line" }
         switch activity {
-        case .waiting: return "control-line"
+        case .waiting, .saving: return "control-line"
         case .scanning: return "leaf"
         case .failed: return "caution"
         }
@@ -39,7 +39,7 @@ public struct SampleCounter: View {
                 .foregroundStyle(DesignTokens.color("ink", scheme)).padding(.leading, 8)
         }.accessibilityElement(children: .ignore)
             .accessibilityLabel("sample \(min(accepted + 1, total)) of \(total)")
-            .accessibilityValue("\(accepted) accepted; \(activity == .scanning ? "Scanning" : activity == .failed ? "Last scan failed; samples kept" : "Waiting for the next scan")")
+            .accessibilityValue("\(accepted) accepted; \(activity == .scanning ? "Scanning" : activity == .saving ? "Saving" : activity == .failed ? "Last scan failed; samples kept" : "Waiting for the next scan")")
             .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 }

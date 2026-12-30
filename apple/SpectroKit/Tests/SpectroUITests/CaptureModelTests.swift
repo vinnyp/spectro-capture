@@ -190,6 +190,7 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     #expect(h.model.canStart); #expect(h.model.demoInUse)
     h.model.start(); #expect(h.engine.starts.last?.freeBytes == 2_000_000_000)
     h.facts.state.withLock { $0.free = nil; $0.muted = true }
+    h.model.consume(.captureRefused(reason: .locked))
     h.model.start(); #expect(h.engine.starts.last?.freeBytes == nil); #expect(h.engine.starts.last?.outputMuted == true)
     #expect(h.facts.state.withLock { $0.urls } == [h.model.suggestedPath, h.model.suggestedPath])
     h.model.disconnect(); #expect(h.engine.calls.last == "disconnect")
@@ -261,7 +262,8 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     #expect(h.model.rows[0].state == .captured); #expect(h.model.rows[0].color == color)
     #expect(h.model.rows[1].color == nil); #expect(h.model.state == .halted)
     #expect(h.model.currentRowID == 1); #expect(h.model.notice == notice)
-    #expect(h.feedback.cues == [.stopped, .rowSaved])
+    #expect(h.feedback.cues == [.stopped])
+    #expect(h.feedback.announcements.last?.text == TemporaryCopy.saved("SYN-1", next: nil))
     h.model.consume(.captureComplete(collection: 1, captured: 1, elapsedMs: 3000, chainCaptured: 1))
     #expect(h.model.state == .finished)
 }
@@ -429,6 +431,7 @@ private func copyTable(_ domain: String) throws -> [String: [String]] {
     h.model.createCollection(name: "Synthetic", rows: [NewItem(code: "A", name: nil, alternateCode: nil, alternateName: nil)])
     #expect(h.engine.calls.last == "collection:Synthetic:1")
     h.model.consume(.collectionCreated(id: 22)); #expect(h.engine.calls.last == "load:22")
+    h.model.consume(.collectionLoaded(collection: collection(), rows: [row(1)], resumeAvailable: false))
     h.model.loadCollection(1); #expect(h.engine.calls.last == "load:1")
     let reasons: [CollectionReason] = [.noFile, .duplicateName, .duplicateCode, .invalid, .notFound, .busy, .fileMoved, .other]
     for reason in reasons {
@@ -599,4 +602,47 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     #expect(h.model.collections.map(\.total) == [2])
     h.model.consume(.collectionLoaded(collection: collection(), rows: [row(1), row(2)], resumeAvailable: false))
     #expect(h.model.collections.count == 1)
+}
+
+@MainActor @Test func sleepingMidScanGoesBackToWaiting() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.start(); h.model.consume(.triggerAccepted(connection: 1, operation: 2))
+    #expect(h.model.state == .capturing(.scanning))
+    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep))
+    #expect(h.model.state == .capturing(.waiting))
+}
+
+@MainActor @Test func nothingCrossesAStartOrALoadUnderWay() throws {
+    let h = try Harness(); defer { h.cleanup() }
+    h.ready(); h.model.connectDemo(); h.model.consume(.connected(connection: 1, state: deviceState))
+    h.model.start(); h.model.start(); h.model.loadCollection(1)
+    #expect(h.engine.calls.filter { $0 == "start:1" }.count == 1)
+    #expect(!h.engine.calls.contains("load:1"))
+    #expect(!h.model.canStart && !h.model.canChooseCollection)
+    h.model.consume(.captureRefused(reason: .locked))
+    #expect(h.model.canStart && h.model.canChooseCollection)
+    h.model.loadCollection(1); h.model.start()
+    #expect(h.engine.calls.last == "load:1")
+    h.model.consume(.collectionRefused(reason: .notFound))
+    #expect(h.model.canStart)
+}
+
+@MainActor @Test func aMissingFileLeavesAWayToChooseANewPlace() throws {
+    let h = try Harness(remembered: true); defer { h.cleanup() }
+    h.model.consume(.fileRefused(path: "/tmp/gone.sqlite", reason: .missing))
+    #expect(h.model.notice?.actions.contains(Copy.chooseFolder) == true)
+    #expect(!h.engine.calls.contains { $0.hasPrefix("create:") })
+    h.model.choosePlace(h.root)
+    #expect(h.engine.calls.last?.hasPrefix("create:") == true)
+}
+
+@MainActor @Test func aLateAnswerNeverUndoesAQuit() throws {
+    for event: EngineEvent in [.fileRefused(path: "/tmp/a.sqlite", reason: .missing), .createRefused(reason: .noRoom),
+        .preflightReport(report: PreflightReport(battery: .block, calibration: .pass, authorization: .notApplicableSimulated,
+            storage: .pass, mutedAudio: false))] {
+        let h = try Harness(); defer { h.cleanup() }
+        h.ready(); h.model.requestQuit { _ in }
+        h.model.consume(event)
+        #expect(h.model.state == .quitting)
+    }
 }

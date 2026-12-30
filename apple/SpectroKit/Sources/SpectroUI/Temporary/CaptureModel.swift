@@ -35,6 +35,9 @@ extension CaptureEngine: CaptureEngineCalling {}
     public private(set) var captured: Int64 = 0
     public private(set) var elapsedMs: Int64 = 0
     public private(set) var chainCaptured: Int64 = 0
+    /// A start or a load has been asked for and not answered; another would cross it.
+    public private(set) var waitingForAnswer = false
+    public private(set) var quitWaitsForSave = false
     @ObservationIgnored private let engine: any CaptureEngineCalling
     @ObservationIgnored private let facts: any MachineFacts
     @ObservationIgnored private let cues: any CuePlaying
@@ -81,7 +84,8 @@ extension CaptureEngine: CaptureEngineCalling {}
     public var shortcuts: [CaptureShortcut] {
         scanAvailable ? [CaptureShortcut(key: "Return", requiresCaptureFocus: true)] : []
     }
-    public var canStart: Bool { state == .ready && device == .connected && collection != nil }
+    public var canStart: Bool { state == .ready && device == .connected && collection != nil && !waitingForAnswer }
+    public var canChooseCollection: Bool { state == .ready && !waitingForAnswer }
     public var readinessNotices: [CaptureNotice] {
         guard let preflight else { return [] }
         var result: [CaptureNotice] = []
@@ -121,7 +125,8 @@ extension CaptureEngine: CaptureEngineCalling {}
     /// What the open file has to offer when there is nothing left to scan in it.
     public var nothingToScan: String? {
         guard state == .ready else { return nil }
-        guard let collection, !rows.isEmpty else { return Copy.emptyHeadline }
+        guard let collection else { return TemporaryCopy.noCollection }
+        guard !rows.isEmpty else { return Copy.emptyHeadline }
         return rows.contains { $0.state != .captured } ? nil : Copy.finishedHeadline(collection.name)
     }
     public var locationNotice: CaptureNotice {
@@ -188,12 +193,13 @@ extension CaptureEngine: CaptureEngineCalling {}
     public func disconnect() { invoke { try engine.disconnect() } }
     public func start() {
         guard canStart, let collection, let path else { return }
-        notice = nil
+        notice = nil; waitingForAnswer = true
         invoke { try engine.startCapture(collection: collection.id,
             facts: ShellFacts(freeBytes: facts.freeBytes(at: path), outputMuted: facts.outputMuted())) }
     }
     public func checkAgain() {
-        guard state == .blocked, device == .connected, let collection, let path else { return }
+        guard state == .blocked, device == .connected, !waitingForAnswer, let collection, let path else { return }
+        waitingForAnswer = true
         invoke { try engine.startCapture(collection: collection.id,
             facts: ShellFacts(freeBytes: facts.freeBytes(at: path), outputMuted: facts.outputMuted())) }
     }
@@ -202,17 +208,20 @@ extension CaptureEngine: CaptureEngineCalling {}
         invoke { try engine.trigger() }
     }
     public func loadCollection(_ id: Int64) {
-        guard state == .ready else { return }
+        guard canChooseCollection else { return }
+        waitingForAnswer = true
         invoke { try engine.loadCollection(id: id) }
     }
     public func createCollection(name: String, rows: [NewItem]) {
-        guard state == .ready else { return }
+        guard canChooseCollection else { return }
+        waitingForAnswer = true
         invoke { try engine.createCollection(name: name, rows: rows) }
     }
     public func willSleep() { invoke { try engine.systemWillSleep() } }
     public func requestQuit(_ completion: @escaping @MainActor (Bool) -> Void) {
         guard state != .quitting else { completion(false); return }
         guard state != .fatal else { completion(true); return }
+        quitWaitsForSave = state == .capturing(.saving)
         quitCompletion = completion; state = .quitting
         invoke { try engine.prepareToQuit() }
     }
@@ -244,16 +253,19 @@ extension CaptureEngine: CaptureEngineCalling {}
             defaults.set(file, forKey: Self.rememberedPathKey)
             collection = nil; rows = []; rowByID = [:]; currentRowID = nil
             resumeAvailable = false; captured = 0; accepted = 0
-            createdFolder = nil; creating = false
+            createdFolder = nil; creating = false; preflight = nil; waitingForAnswer = false
             if state != .quitting {
                 state = .ready; notice = nil
                 // Show the unfinished collection first, so its resume offer is in view.
                 if let first = summaries.first(where: \.resumeAvailable) ?? summaries.first {
+                    waitingForAnswer = true
                     invoke { try engine.loadCollection(id: first.id) }
                 }
             }
         case let .fileRefused(file, reason):
-            path = URL(fileURLWithPath: file); state = .refused(reason)
+            path = URL(fileURLWithPath: file); waitingForAnswer = false
+            guard state != .quitting else { break }
+            state = .refused(reason)
             // Check for updates and read-only opening arrive in slice 10.
             if reason == .secondCopyRunning {
                 notice = CaptureNotice(id: "DF.E10", headline: Copy.dfE10.headline, body: Copy.dfE10.body,
@@ -261,15 +273,19 @@ extension CaptureEngine: CaptureEngineCalling {}
             } else if reason == .newerFormat {
                 notice = CaptureNotice(id: "DF.E1", headline: Copy.dfE1.headline,
                     body: TemporaryCopy.file(reason), actions: [Copy.openDifferentFile])
-            } else { notice = message("file.\(reason)", TemporaryCopy.file(reason), actions: [Copy.tryAgain, Copy.openDifferentFile]) }
+            } else { notice = message("file.\(reason)", TemporaryCopy.file(reason), 
+                actions: [Copy.tryAgain, Copy.openDifferentFile] + (reason == .missing || reason == .placeGone ? [Copy.chooseFolder] : [])) }
         case let .createRefused(reason):
-            cleanupFolder(); state = .creationRefused(reason)
+            cleanupFolder()
+            guard state != .quitting else { break }
+            state = .creationRefused(reason)
             notice = CaptureNotice(id: "DF.E37", headline: Copy.dfE37.headline,
                 body: Copy.creation(reason, path: path?.path ?? suggestedPath.path),
                 actions: [Copy.chooseFolder, Copy.tryAgain] + (reason == .nameTaken ? [Copy.openThatFile] : []))
         case let .collectionCreated(id):
             if state != .quitting { invoke { try engine.loadCollection(id: id) } }
         case let .collectionLoaded(value, loaded, resume):
+            waitingForAnswer = false
             collection = value; rows = loaded.map(CaptureRow.init)
             rowByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
             resumeAvailable = resume; needed = value.samplesPerRow
@@ -282,6 +298,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             }
             if state != .quitting { state = .ready; notice = nil }
         case let .collectionRefused(reason):
+            waitingForAnswer = false
             if reason == .needsReopen { consume(.fatal) }
             else { notice = message("collection.\(reason)", TemporaryCopy.collection(reason)) }
         case .connecting: device = .connecting
@@ -292,17 +309,19 @@ extension CaptureEngine: CaptureEngineCalling {}
             notice = message("connection.failed", TemporaryCopy.deviceFailed)
         case let .preflightReport(report):
             preflight = report
-            if [report.battery, report.calibration, report.authorization, report.storage].contains(.block) {
+            if state != .quitting, [report.battery, report.calibration, report.authorization, report.storage].contains(.block) {
                 state = .blocked
                 let id = report.storage == .block ? "Device.E20" : report.battery == .block ? "Device.E19" :
                     report.calibration == .block ? "Device.E21" : "authorization"
                 notice = readinessNotices.first { $0.id == id }
             } else if state == .blocked { state = .ready; notice = nil }
         case let .captureStarted(_, _, _, row, count):
+            waitingForAnswer = false
             currentRowID = row; needed = count; accepted = 0
             if state != .quitting { state = .capturing(.waiting); notice = nil }
             haltNotice = nil; resumeAvailable = false
         case let .captureRefused(reason):
+            waitingForAnswer = false
             if reason == .needsReopen { consume(.fatal) }
             else if reason != .preflightBlocked { notice = message("capture.\(reason)", TemporaryCopy.capture(reason)) }
         case .triggerAccepted:
@@ -315,7 +334,10 @@ extension CaptureEngine: CaptureEngineCalling {}
                 cues.play(.sampleAccepted); announce(TemporaryCopy.sample(count, total))
                 if scanAvailable { state = .capturing(.waiting) }
             }
-        case .samplesDiscarded: accepted = 0
+        case .samplesDiscarded:
+            // The scan it belonged to is over too, and nothing else will say so.
+            accepted = 0
+            if scanAvailable { state = .capturing(.waiting) }
         case .savingRow:
             if scanAvailable { state = .capturing(.saving) }
         case let .rowSaved(id, color, spread, next):
@@ -323,8 +345,10 @@ extension CaptureEngine: CaptureEngineCalling {}
             let wasCaptured = row?.state == .captured
             row?.saved(color: color, spread: spread)
             if !wasCaptured { captured += 1 }
-            cues.play(.rowSaved)
-            announce(TemporaryCopy.saved(row?.code ?? String(id), next: next.flatMap { rowByID[$0]?.code }))
+            // After a stop, the stop is the news: its sound isn't cut off and no next swatch is called.
+            if state != .halted { cues.play(.rowSaved) }
+            announce(TemporaryCopy.saved(row?.code ?? String(id),
+                next: scanAvailable ? next.flatMap { rowByID[$0]?.code } : nil))
             if scanAvailable {
                 currentRowID = next; accepted = 0
                 state = .capturing(.waiting)
@@ -337,6 +361,7 @@ extension CaptureEngine: CaptureEngineCalling {}
         // SaveRefused has just said why, with its own sound.
         case .halted(.save) where haltNotice != nil: if state != .quitting { state = .halted }
         case let .halted(cause):
+            waitingForAnswer = false
             let text: String
             switch cause {
             case .disconnected: text = TemporaryCopy.disconnected

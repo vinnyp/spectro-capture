@@ -14,6 +14,8 @@ public enum TemporaryCopy {
     public static let storageLow = "Disk space is getting low on the drive holding your collection."
     public static let rejected = "Wait for this scan to finish."
     public static let stopped = "Capture paused."
+    public static let noCollection = "This file has no collections yet"
+    public static let quitting = "Quitting"
     public static let quitWaiting = "Waiting for the save before quitting."
     public static let disconnected = "The device disconnected. Reopen SpectroCapture to continue."
     public static let notResponding = "The device isn't responding. Reopen SpectroCapture to continue."

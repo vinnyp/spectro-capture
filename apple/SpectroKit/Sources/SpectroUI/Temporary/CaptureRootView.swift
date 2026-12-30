@@ -89,7 +89,7 @@ public struct CaptureRootView: View {
                     }
                 }.buttonStyle(.plain)
                     // The open collection stays readable while others can't be chosen.
-                    .disabled(model.state != .ready && model.collection?.id != collection.id)
+                    .disabled(!model.canChooseCollection && model.collection?.id != collection.id)
                     .listRowBackground(DesignTokens.color("drawer", scheme))
             }
             .listStyle(.plain)
@@ -115,7 +115,7 @@ public struct CaptureRootView: View {
                 ForEach(Array(message.actions.enumerated()), id: \.offset) { index, title in
                     Button(title) { fileAction(title) }
                         .buttonStyle(DesignButtonStyle(index == 0 ? .primary : .standard))
-                        .accessibilityIdentifier(title == Copy.tryAgain ? "file.retry" : title == Copy.openThatFile ? "file.openThat" : "file.other")
+                        .accessibilityIdentifier(actionID(title))
                 }
             }
         } else {
@@ -141,7 +141,7 @@ public struct CaptureRootView: View {
             } else if model.scanAvailable, let row = model.currentRow {
                 HStack(alignment: .bottom, spacing: 24) {
                     SwatchTag(code: row.code, name: row.name ?? "", total: Int(model.needed),
-                              accepted: Int(model.accepted), activity: model.state == .capturing(.scanning) ? .scanning : .waiting)
+                              accepted: Int(model.accepted), activity: model.state == .capturing(.scanning) ? .scanning : model.state == .capturing(.saving) ? .saving : .waiting)
                         .frame(maxWidth: .infinity)
                     VStack(alignment: .trailing, spacing: 12) {
                         Button(Copy.scan, action: scan)
@@ -153,7 +153,7 @@ public struct CaptureRootView: View {
                     }.frame(minWidth: 130)
                 }
             } else if model.state == .quitting {
-                Text(TemporaryCopy.quitWaiting).designText("title")
+                Text(model.quitWaitsForSave ? TemporaryCopy.quitWaiting : TemporaryCopy.quitting).designText("title")
             } else {
                 readyOffer
             }
@@ -173,6 +173,8 @@ public struct CaptureRootView: View {
         .background { captureFocus }
         .background(DesignTokens.color(model.state == .halted || model.state == .fatal ? "caution-wash" : "sage", scheme))
         .designFocusRing(captureFocused)
+        // A click anywhere here, the tag included, brings the scan key back.
+        .simultaneousGesture(TapGesture().onEnded { if model.scanAvailable { captureFocused = true } })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture-area")
         .padding(.horizontal, 24).padding(.bottom, 24)
@@ -180,7 +182,6 @@ public struct CaptureRootView: View {
 
     private var captureFocus: some View {
         Color.clear.contentShape(Rectangle())
-            .onTapGesture { captureFocused = model.scanAvailable }
             .focusable(model.scanAvailable)
             .focused($captureFocused)
             .focusEffectDisabled()
@@ -241,6 +242,14 @@ public struct CaptureRootView: View {
         chooseURL(window, folder) { url in
             guard let url else { return }
             if folder { model.choosePlace(url) } else { model.openOther(url) }
+        }
+    }
+    private func actionID(_ title: String) -> String {
+        switch title {
+        case Copy.tryAgain: "file.retry"
+        case Copy.openThatFile: "file.openThat"
+        case Copy.chooseFolder: "place.other"
+        default: "file.other"
         }
     }
     private func fileAction(_ title: String) {
