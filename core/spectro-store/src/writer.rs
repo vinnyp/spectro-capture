@@ -418,6 +418,41 @@ impl Writer {
             }
         }
     }
+    pub fn end_session(
+        &mut self,
+        id: i64,
+        elapsed_ms: i64,
+        guard_count: i64,
+        at: &str,
+    ) -> Result<()> {
+        self.identity.check()?;
+        verify(&self.connection)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
+        if tx.execute("UPDATE session SET status='ended',elapsed_ms=?2,guard_count=?3,ended_at=?4 WHERE id=?1 AND status='active'",params![id,elapsed_ms,guard_count,at])? != 1 { return Err(Error::NotFound); }
+        match tx.commit() {
+            Ok(()) => self.identity.check().map_err(|_| Error::CommittedFileMoved),
+            Err(source) => {
+                let outcome = match self.reader().and_then(|r| r.session(id)) {
+                    Ok(s)
+                        if s.status == SessionStatus::Ended
+                            && s.elapsed_ms == elapsed_ms
+                            && s.guard_count == guard_count
+                            && s.ended_at.as_deref() == Some(at) =>
+                    {
+                        CommitOutcome::Saved
+                    }
+                    _ => unseen(&source),
+                };
+                if self.identity.check().is_err() {
+                    return Err(Error::FileMovedDuringCommit);
+                }
+                Err(Error::Commit { outcome, source })
+            }
+        }
+    }
     pub fn save_set(&mut self, input: &Reading, elapsed_ms: i64) -> Result<i64> {
         #[cfg(feature = "test-controls")]
         let fail_at = self.fail_at.take();

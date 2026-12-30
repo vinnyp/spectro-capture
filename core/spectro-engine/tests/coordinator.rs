@@ -128,6 +128,7 @@ struct Harness {
     fake: Arc<Fake>,
     clock: Arc<ManualClock>,
     events: mpsc::Receiver<EngineEvent>,
+    _directory: tempfile::TempDir,
 }
 impl Harness {
     fn new() -> Self {
@@ -139,17 +140,66 @@ impl Harness {
             *f.sink.lock().unwrap() = Some(sink);
             f
         });
+        let directory = tempfile::tempdir().unwrap();
+        engine
+            .create_file(
+                directory
+                    .path()
+                    .join("test.sqlite")
+                    .to_string_lossy()
+                    .into_owned(),
+                directory
+                    .path()
+                    .join("owner")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap();
+        assert!(matches!(
+            events.recv_timeout(GUARD).unwrap(),
+            EngineEvent::FileReady { .. }
+        ));
+        engine
+            .create_collection(
+                "test".into(),
+                (0..24)
+                    .map(|i| spectro_catalog::NewItem {
+                        code: format!("S{i}"),
+                        name: None,
+                        alternate_code: None,
+                        alternate_name: None,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        assert!(matches!(
+            events.recv_timeout(GUARD).unwrap(),
+            EngineEvent::CollectionCreated { id: 1 }
+        ));
         Self {
             engine,
             fake,
             clock,
             events,
+            _directory: directory,
         }
     }
     fn next(&self) -> EngineEvent {
-        self.events
-            .recv_timeout(GUARD)
-            .expect("coordinator/event delivery hung")
+        loop {
+            let event = self
+                .events
+                .recv_timeout(GUARD)
+                .expect("coordinator/event delivery hung");
+            match event {
+                EngineEvent::PreflightReport { .. }
+                | EngineEvent::CaptureStarted { .. }
+                | EngineEvent::SampleAccepted { .. }
+                | EngineEvent::SamplesDiscarded { .. }
+                | EngineEvent::SavingRow { .. } => continue,
+                EngineEvent::CaptureRefused { .. } => continue,
+                other => return other,
+            }
+        }
     }
     fn connect(&self) -> ConnectionId {
         self.engine
@@ -180,9 +230,18 @@ impl Harness {
         assert!(matches!(self.next(), EngineEvent::Connected { .. }));
         connection
     }
+    fn start(&self) -> Result<(), EngineError> {
+        self.engine.start_capture(
+            1,
+            spectro_engine::preflight::ShellFacts {
+                free_bytes: Some(2_000_000_000),
+                output_muted: Some(false),
+            },
+        )
+    }
     fn scan(&self) -> (ConnectionId, OperationId) {
         let c = self.connect();
-        self.engine.start_session().unwrap();
+        self.start().unwrap();
         assert!(matches!(self.next(), EngineEvent::SessionStarted { .. }));
         self.engine.trigger().unwrap();
         let EngineEvent::TriggerAccepted { operation, .. } = self.next() else {
@@ -337,7 +396,7 @@ fn old_result_changes_nothing() {
 fn blocked_measure_call_still_rejects_disconnects_and_shuts_down_twice() {
     let h = Harness::new();
     h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
     h.engine.trigger().unwrap();
@@ -470,7 +529,7 @@ fn ordered_events_are_not_dropped_and_stale_deadlines_do_not_halt_new_scan() {
     let (c, o) = h.scan();
     h.engine.end_session().unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     h.engine.trigger().unwrap();
     let EngineEvent::TriggerAccepted { operation: new, .. } = h.next() else {
@@ -519,7 +578,57 @@ fn coordinator_panic_is_reported_and_commands_fail_closed() {
         EventKind::Connected(spectro_device_sim::demo_state()),
     );
     rx.recv_timeout(GUARD).unwrap();
-    engine.start_session().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    engine
+        .create_file(
+            directory
+                .path()
+                .join("test.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+            directory
+                .path()
+                .join("owner")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(GUARD).unwrap(),
+        EngineEvent::FileReady { .. }
+    ));
+    engine
+        .create_collection(
+            "test".into(),
+            vec![spectro_catalog::NewItem {
+                code: "A".into(),
+                name: None,
+                alternate_code: None,
+                alternate_name: None,
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(GUARD).unwrap(),
+        EngineEvent::CollectionCreated { .. }
+    ));
+    engine
+        .start_capture(
+            1,
+            spectro_engine::preflight::ShellFacts {
+                free_bytes: Some(2_000_000_000),
+                output_muted: None,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        rx.recv_timeout(GUARD).unwrap(),
+        EngineEvent::PreflightReport { .. }
+    ));
+    assert!(matches!(
+        rx.recv_timeout(GUARD).unwrap(),
+        EngineEvent::CaptureStarted { .. }
+    ));
     rx.recv_timeout(GUARD).unwrap();
     engine.trigger().unwrap();
     assert_eq!(rx.recv_timeout(GUARD).unwrap(), EngineEvent::Fatal);
@@ -602,7 +711,7 @@ fn unsolicited_disconnect_halts_and_old_disconnect_is_stale() {
 fn rust_device_call_panic_is_fatal_rather_than_a_silent_worker_exit() {
     let h = Harness::new();
     h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     h.fake.panic_measure.store(true, Ordering::Release);
     h.engine.trigger().unwrap();
@@ -797,7 +906,7 @@ fn demo_disconnect_immediate_reconnect_always_connects() {
 fn shutdown_cleanup_runs_after_an_outstanding_call_returns() {
     let h = Harness::new();
     let c = h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
     h.engine.trigger().unwrap();
@@ -928,7 +1037,7 @@ fn ended_sessions_result_cannot_consume_later_scan() {
     h.engine.end_session().unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     assert_eq!(h.fake.wait_call("cancel"), (c, old));
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     h.engine.trigger().unwrap();
     let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
@@ -1012,7 +1121,7 @@ fn earlier_scan_deadline_does_not_halt_later_scan() {
 fn user_disconnect_escapes_hung_measurement_at_deadline() {
     let h = Harness::new();
     h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
     h.engine.trigger().unwrap();
@@ -1036,7 +1145,7 @@ fn unknown_serial_rejects_session_start() {
     state.identity.serial = None;
     h.fake.emit(c, Some(o), EventKind::Connected(state));
     h.next();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::CommandRejected {
@@ -1056,7 +1165,7 @@ fn stale_connected_releases_foreign_connection() {
     );
     assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
     assert_eq!(h.fake.wait_call("disconnect").0, old);
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     assert!(matches!(h.next(), EngineEvent::SessionStarted { .. }));
 }
 #[test]
@@ -1093,9 +1202,9 @@ fn named_command_rejections_and_connect_error() {
             reason: Rejection::ExplicitSwitchRequired
         }
     );
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::CommandRejected {
@@ -1223,7 +1332,7 @@ fn completed_release_is_not_retried_during_later_hung_scan() {
         }
     );
     let current = h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
     h.engine.trigger().unwrap();
@@ -1255,7 +1364,7 @@ fn completed_release_is_not_retried_during_later_hung_scan() {
 fn release_deadline_leaves_pending_connect_to_its_own_deadline() {
     let h = Harness::new();
     h.connect();
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
     h.engine.trigger().unwrap();
@@ -1331,8 +1440,78 @@ fn release_deadline_at_the_thread_limit_keeps_the_live_connection_usable() {
     h.fake.emit(abandoned, Some(abandoned_op), connected());
     assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
     h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
-    h.engine.start_session().unwrap();
+    h.start().unwrap();
     assert!(matches!(h.next(), EngineEvent::SessionStarted { .. }));
     h.engine.trigger().unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
+}
+
+#[test]
+fn scan_result_after_sleep_is_stale_and_next_set_restarts() {
+    let h = Harness::new();
+    let (c, o) = h.scan();
+    measured(&h, c, o);
+    assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
+    h.engine.trigger().unwrap();
+    let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
+        panic!()
+    };
+    h.engine.system_will_sleep().unwrap();
+    measured(&h, c, operation);
+    assert_eq!(
+        h.next(),
+        EngineEvent::StaleResult {
+            connection: c,
+            operation: Some(operation)
+        }
+    );
+    h.engine.trigger().unwrap();
+    let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
+        panic!()
+    };
+    measured(&h, c, operation);
+    assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
+    assert_eq!(
+        h.events.recv_timeout(GUARD).unwrap(),
+        EngineEvent::SampleAccepted {
+            row: 1,
+            accepted: 1,
+            needed: 3
+        }
+    );
+}
+
+#[test]
+fn quit_cancels_scan_and_late_uncancellable_result_cannot_write() {
+    let h = Harness::new();
+    let (c, o) = h.scan();
+    h.engine.prepare_to_quit().unwrap();
+    assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+    assert_eq!(h.fake.wait_call("cancel"), (c, o));
+    measured(&h, c, o);
+    assert_eq!(
+        h.next(),
+        EngineEvent::StaleResult {
+            connection: c,
+            operation: Some(o)
+        }
+    );
+    let writer = spectro_store::Writer::open(
+        &h._directory.path().join("test.sqlite"),
+        &h._directory.path().join("owner"),
+    )
+    .unwrap();
+    let reader = writer.reader().unwrap();
+    let collection = reader.collection(1).unwrap();
+    assert!(
+        collection
+            .items
+            .iter()
+            .all(|i| i.state == spectro_catalog::ItemState::Pending)
+    );
+    assert!(reader.reading(1).is_err());
+    assert_eq!(
+        reader.open_session(1).unwrap().unwrap().status,
+        spectro_catalog::SessionStatus::Interrupted
+    );
 }

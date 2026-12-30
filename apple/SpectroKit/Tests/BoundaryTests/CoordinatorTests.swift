@@ -11,7 +11,14 @@ private final class Probe<Value: Sendable>: Sendable {
     func push(_ value: Value) { values.withLock { $0.append(value) }; ready.signal() }
     func next() throws -> Value {
         guard ready.wait(timeout: .now() + 3) == .success else { throw Failure.deliveryHung }
-        return values.withLock { $0.removeFirst() }
+        let value = values.withLock { $0.removeFirst() }
+        if let event = value as? EngineEvent {
+            switch event {
+            case .preflightReport, .captureStarted, .captureRefused, .sampleAccepted, .samplesDiscarded, .savingRow: return try next()
+            default: break
+            }
+        }
+        return value
     }
 }
 private final class Harness {
@@ -21,6 +28,8 @@ private final class Harness {
     let events = Probe<EngineEvent>()
     let calls = Probe<(FakeDevice.Request, Bool)>()
     let consumer: Task<Void, Never>
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var prepared = false
     init() {
         let calls = self.calls
         fake = FakeDevice(clock: clock, onCall: { calls.push(($0, $1)) })
@@ -51,9 +60,20 @@ private final class Harness {
         guard case .connected = try events.next() else { throw Failure.wrongEvent }
         return connection
     }
+    func start() throws {
+        if !prepared {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try engine.createFile(path: directory.appendingPathComponent("test.sqlite").path, lock: directory.appendingPathComponent("owner").path)
+            guard case .fileReady = try events.next() else { throw Failure.wrongEvent }
+            try engine.createCollection(name: "Synthetic", rows: (0..<24).map { NewItem(code: "SYN-\($0)", name: nil, alternateCode: nil, alternateName: nil) })
+            guard case .collectionCreated = try events.next() else { throw Failure.wrongEvent }
+            prepared = true
+        }
+        try engine.startCapture(collection: 1, facts: ShellFacts(freeBytes: 2_000_000_000, outputMuted: false))
+    }
     func scan(block: Bool = false) throws -> (UInt64, UInt64) {
         let c = try connect()
-        try engine.startSession()
+        try start()
         guard case .sessionStarted = try events.next() else { throw Failure.wrongEvent }
         fake.setSilent(true)
         if block { fake.block(.measure) }
@@ -162,7 +182,7 @@ final class CoordinatorTests: XCTestCase {
     }
     func testUnexpectedSwiftErrorHasNamedMapping() throws {
         let h = Harness(); _ = try h.connect()
-        try h.engine.startSession(); _ = try h.events.next()
+        try h.start(); _ = try h.events.next()
         h.fake.setUnexpectedError(true)
         try h.engine.trigger()
         guard case .triggerAccepted = try h.events.next() else { throw Failure.wrongEvent }
@@ -225,7 +245,7 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertTrue(try h.events.next() == .sessionEnded)
         let cancel = try h.call(.cancel, returned: true)
         XCTAssertEqual(cancel.operation, old)
-        try h.engine.startSession(); _ = try h.events.next()
+        try h.start(); _ = try h.events.next()
         try h.engine.trigger()
         guard case let .triggerAccepted(_, current) = try h.events.next() else { throw Failure.wrongEvent }
         _ = try h.call(.measure, returned: true)

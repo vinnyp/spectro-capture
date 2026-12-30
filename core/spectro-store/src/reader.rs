@@ -10,6 +10,15 @@ pub struct CollectionSnapshot {
     pub canonical_colors: Vec<(i64, Option<DerivedSet>)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionSummary {
+    pub id: i64,
+    pub name: String,
+    pub total: i64,
+    pub captured: i64,
+    pub resume_available: bool,
+}
+
 /// Independent read-only connection. Multi-query reads share a short snapshot.
 pub struct Reader {
     connection: Connection,
@@ -46,6 +55,21 @@ impl Reader {
             .query_row(sql, [id], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+    pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
+        self.identity.check()?;
+        let mut stmt = self.connection.prepare("SELECT c.id,c.name,(SELECT count(*) FROM item WHERE collection_id=c.id),(SELECT count(*) FROM item WHERE collection_id=c.id AND state='captured'),EXISTS(SELECT 1 FROM session WHERE collection_id=c.id AND kind='bulk' AND status='interrupted' AND resumed=0) FROM collection c ORDER BY c.id")?;
+        Ok(stmt
+            .query_map([], |r| {
+                Ok(CollectionSummary {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    total: r.get(2)?,
+                    captured: r.get(3)?,
+                    resume_available: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?)
     }
     pub fn collection(&self, id: i64) -> Result<Collection> {
         self.identity.check()?;

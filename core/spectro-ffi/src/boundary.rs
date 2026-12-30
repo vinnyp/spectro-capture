@@ -1,4 +1,6 @@
 //! Explicit value translation keeps UniFFI out of the device seam and engine.
+mod capture;
+use capture::*;
 use spectro_device as d;
 use spectro_engine::coordinator as e;
 use std::sync::Arc;
@@ -346,6 +348,9 @@ pub enum Initiator {
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum Rejection {
     ScanInFlight,
+    Saving,
+    Complete,
+    Quitting,
     NoSession,
     SessionHalted,
     NotConnected,
@@ -358,6 +363,9 @@ impl From<e::Rejection> for Rejection {
     fn from(v: e::Rejection) -> Self {
         match v {
             e::Rejection::ScanInFlight => Self::ScanInFlight,
+            e::Rejection::Saving => Self::Saving,
+            e::Rejection::Complete => Self::Complete,
+            e::Rejection::Quitting => Self::Quitting,
             e::Rejection::NoSession => Self::NoSession,
             e::Rejection::SessionHalted => Self::SessionHalted,
             e::Rejection::NotConnected => Self::NotConnected,
@@ -371,6 +379,9 @@ impl From<e::Rejection> for Rejection {
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum HaltCause {
     Disconnected,
+    Save,
+    FileMoved,
+    InvalidMeasurement,
     DeviceNotResponding,
     Device { error: DeviceError },
 }
@@ -382,6 +393,69 @@ pub enum ConnectionFailure {
 }
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum EngineEvent {
+    FileReady {
+        path: String,
+        collections: Vec<CollectionSummary>,
+    },
+    FileRefused {
+        path: String,
+        reason: FileReason,
+    },
+    CreateRefused {
+        reason: FileReason,
+    },
+    CollectionCreated {
+        id: i64,
+    },
+    CollectionRefused {
+        reason: CollectionReason,
+    },
+    CollectionLoaded {
+        collection: Collection,
+        rows: Vec<LoadedRow>,
+        resume_available: bool,
+    },
+    PreflightReport {
+        report: PreflightReport,
+    },
+    CaptureStarted {
+        session: i64,
+        collection: i64,
+        resumed: bool,
+        current_row: i64,
+        samples_needed: u8,
+    },
+    CaptureRefused {
+        reason: CaptureReason,
+    },
+    SampleAccepted {
+        row: i64,
+        accepted: u8,
+        needed: u8,
+    },
+    SamplesDiscarded {
+        row: i64,
+        reason: DiscardReason,
+    },
+    SavingRow {
+        row: i64,
+    },
+    RowSaved {
+        row: i64,
+        color: RowColor,
+        spread: Option<f64>,
+        next_row: Option<i64>,
+    },
+    SaveRefused {
+        row: i64,
+        cause: SaveCause,
+        outcome: SaveOutcome,
+    },
+    CaptureComplete {
+        collection: i64,
+    },
+    ReadyToQuit,
+
     Connecting {
         connection: u64,
         operation: u64,
@@ -432,6 +506,85 @@ pub enum EngineEvent {
 impl From<e::EngineEvent> for EngineEvent {
     fn from(v: e::EngineEvent) -> Self {
         match v {
+            e::EngineEvent::FileReady { path, collections } => Self::FileReady {
+                path,
+                collections: collections.into_iter().map(Into::into).collect(),
+            },
+            e::EngineEvent::FileRefused { path, reason } => Self::FileRefused {
+                path,
+                reason: reason.into(),
+            },
+            e::EngineEvent::CreateRefused { reason } => Self::CreateRefused {
+                reason: reason.into(),
+            },
+            e::EngineEvent::CollectionCreated { id } => Self::CollectionCreated { id },
+            e::EngineEvent::CollectionRefused { reason } => Self::CollectionRefused {
+                reason: reason.into(),
+            },
+            e::EngineEvent::CollectionLoaded {
+                collection,
+                rows,
+                resume_available,
+            } => Self::CollectionLoaded {
+                collection: collection.into(),
+                rows: rows.into_iter().map(Into::into).collect(),
+                resume_available,
+            },
+            e::EngineEvent::PreflightReport { report } => Self::PreflightReport {
+                report: report.into(),
+            },
+            e::EngineEvent::CaptureStarted {
+                session,
+                collection,
+                resumed,
+                current_row,
+                samples_needed,
+            } => Self::CaptureStarted {
+                session,
+                collection,
+                resumed,
+                current_row,
+                samples_needed,
+            },
+            e::EngineEvent::CaptureRefused { reason } => Self::CaptureRefused {
+                reason: reason.into(),
+            },
+            e::EngineEvent::SampleAccepted {
+                row,
+                accepted,
+                needed,
+            } => Self::SampleAccepted {
+                row,
+                accepted,
+                needed,
+            },
+            e::EngineEvent::SamplesDiscarded { row, reason } => Self::SamplesDiscarded {
+                row,
+                reason: reason.into(),
+            },
+            e::EngineEvent::SavingRow { row } => Self::SavingRow { row },
+            e::EngineEvent::RowSaved {
+                row,
+                color,
+                spread,
+                next_row,
+            } => Self::RowSaved {
+                row,
+                color: color.into(),
+                spread,
+                next_row,
+            },
+            e::EngineEvent::SaveRefused {
+                row,
+                cause,
+                outcome,
+            } => Self::SaveRefused {
+                row,
+                cause: cause.into(),
+                outcome: outcome.into(),
+            },
+            e::EngineEvent::CaptureComplete { collection } => Self::CaptureComplete { collection },
+            e::EngineEvent::ReadyToQuit => Self::ReadyToQuit,
             e::EngineEvent::Connecting {
                 connection,
                 operation,
@@ -490,6 +643,9 @@ impl From<e::EngineEvent> for EngineEvent {
             e::EngineEvent::Halted { cause } => Self::Halted {
                 cause: match cause {
                     e::HaltCause::Disconnected => HaltCause::Disconnected,
+                    e::HaltCause::Save => HaltCause::Save,
+                    e::HaltCause::FileMoved => HaltCause::FileMoved,
+                    e::HaltCause::InvalidMeasurement => HaltCause::InvalidMeasurement,
                     e::HaltCause::DeviceNotResponding => HaltCause::DeviceNotResponding,
                     e::HaltCause::Device(e) => HaltCause::Device { error: e.into() },
                 },
@@ -578,8 +734,42 @@ impl CaptureEngine {
     pub fn disconnect(&self) -> Result<(), EngineError> {
         self.engine.disconnect().map_err(Into::into)
     }
-    pub fn start_session(&self) -> Result<(), EngineError> {
-        self.engine.start_session().map_err(Into::into)
+    pub fn start_capture(&self, collection: i64, facts: ShellFacts) -> Result<(), EngineError> {
+        self.engine
+            .start_capture(collection, facts.into())
+            .map_err(Into::into)
+    }
+    pub fn create_file(&self, path: String, lock: String) -> Result<(), EngineError> {
+        self.engine.create_file(path, lock).map_err(Into::into)
+    }
+    pub fn open_file(&self, path: String, lock: String) -> Result<(), EngineError> {
+        self.engine.open_file(path, lock).map_err(Into::into)
+    }
+    pub fn list_collections(&self) -> Result<(), EngineError> {
+        self.engine.list_collections().map_err(Into::into)
+    }
+    pub fn load_collection(&self, id: i64) -> Result<(), EngineError> {
+        self.engine.load_collection(id).map_err(Into::into)
+    }
+    pub fn create_collection(&self, name: String, rows: Vec<NewItem>) -> Result<(), EngineError> {
+        self.engine
+            .create_collection(name, rows.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
+    }
+    pub fn system_will_sleep(&self) -> Result<(), EngineError> {
+        self.engine.system_will_sleep().map_err(Into::into)
+    }
+    pub fn prepare_to_quit(&self) -> Result<(), EngineError> {
+        self.engine.prepare_to_quit().map_err(Into::into)
+    }
+    #[uniffi::constructor]
+    pub fn demo(listener: Arc<dyn EngineListener>) -> Self {
+        Self {
+            engine: e::Engine::demo(
+                Arc::new(d::RealClock::default()),
+                Arc::new(Listener(listener)),
+            ),
+        }
     }
     pub fn end_session(&self) -> Result<(), EngineError> {
         self.engine.end_session().map_err(Into::into)
@@ -599,9 +789,27 @@ mod controls {
     pub trait ClockTask: Send + Sync {
         fn run(&self);
     }
+    #[derive(Default)]
+    struct ObservedClock {
+        manual: d::ManualClock,
+        scheduled: std::sync::atomic::AtomicU64,
+    }
+    impl d::Clock for ObservedClock {
+        fn now(&self) -> Duration {
+            d::Clock::now(&self.manual)
+        }
+        fn utc_now(&self) -> String {
+            d::Clock::utc_now(&self.manual)
+        }
+        fn schedule(&self, delay: Duration, task: d::Scheduled) {
+            d::Clock::schedule(&self.manual, delay, task);
+            self.scheduled
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+    }
     #[derive(Default, uniffi::Object)]
     pub struct TestClock {
-        clock: Arc<d::ManualClock>,
+        clock: Arc<ObservedClock>,
     }
     #[uniffi::export]
     impl TestClock {
@@ -610,7 +818,12 @@ mod controls {
             Self::default()
         }
         pub fn advance(&self, nanoseconds: u64) {
-            self.clock.advance(Duration::from_nanos(nanoseconds));
+            self.clock.manual.advance(Duration::from_nanos(nanoseconds));
+        }
+        pub fn scheduled_tasks(&self) -> u64 {
+            self.clock
+                .scheduled
+                .load(std::sync::atomic::Ordering::Acquire)
         }
         pub fn schedule(&self, nanoseconds: u64, task: Arc<dyn ClockTask>) {
             d::Clock::schedule(
@@ -622,6 +835,15 @@ mod controls {
     }
     #[uniffi::export]
     impl CaptureEngine {
+        #[uniffi::constructor]
+        pub fn demo_with_test_clock(
+            listener: Arc<dyn EngineListener>,
+            clock: Arc<TestClock>,
+        ) -> Self {
+            Self {
+                engine: e::Engine::demo(clock.clock.clone(), Arc::new(Listener(listener))),
+            }
+        }
         #[uniffi::constructor]
         pub fn with_test_clock(
             device: Arc<dyn ForeignDevice>,
@@ -646,7 +868,7 @@ mod controls {
                         sink: Arc::new(DeviceEventSink { sink }),
                     })
                 },
-                |by| clock.clock.advance(by),
+                |by| clock.clock.manual.advance(by),
             )
         }))
         .is_ok()
