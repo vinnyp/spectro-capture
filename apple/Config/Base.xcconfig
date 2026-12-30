@@ -1,0 +1,17 @@
+MACOSX_DEPLOYMENT_TARGET = 15.0
+ARCHS = arm64
+VALID_ARCHS = arm64
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+SDKROOT = macosx
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+DEVELOPMENT_TEAM =
+GENERATE_INFOPLIST_FILE = YES
+CURRENT_PROJECT_VERSION = 1
+MARKETING_VERSION = 0.1.0
+// Interim development setting only; sandbox policy remains open in ADR-0007.
+ENABLE_APP_SANDBOX = NO
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = SpectroCapture uses Bluetooth to connect to your color instrument.
+ALWAYS_SEARCH_USER_PATHS = NO

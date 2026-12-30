@@ -37,7 +37,7 @@ Source of truth, in this order:
 - Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
 - macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
 - Storage ([ADR-0003](docs/decisions/0003-storage.md)): the app bundles its own SQLite (3.55.0 or later), the file must stay readable by `sqlite3` 3.43.2, one writer connection, no stored search index, no `INSERT OR REPLACE` and no `ANALYZE`; the full table definitions are reviewed before any release writes a user's file
-- Swift 6 strict concurrency from the first commit; Swift Testing for new tests, XCTest for UI tests (ADR-0001)
+- Swift 6 strict concurrency from the first commit; Swift Testing for new tests; XCTest for UI tests and for tests that must also run on macOS 15 (ADR-0001, ADR-0006)
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
 - MV over MVVM/TCA for app architecture
@@ -79,9 +79,12 @@ Worktree → branch → PR → attended merge. Never commit or push directly to 
 
 ## 7. Repo map
 
-There is no code yet. Current tree:
+The Rust workspace is in place. Current tree:
 
 ```
+core/                         — Rust workspace, toolchain and crate boundaries (ADR-0005)
+apple/                        — Swift 6 package, app/test-host project and xcconfig settings
+scripts/                      — core build, dependency/import/release checks and Python tests
 docs/
   product/vision.md          — product vision, scope, personas, journeys
   product/README.md          — the PRD index
@@ -100,11 +103,16 @@ docs/decisions/               — ADRs (0001, 0002, 0003, 0005 and 0006 accepted
 .compound-engineering/        — Compound Engineering config; docs/ is the CE artifact root
 .gitleaks.toml                 — gitleaks config: default rules + vendor license-key rule
 lefthook.yml                   — pre-commit hook config (runs gitleaks)
+.github/workflows/core.yml     — CI: Rust format, dependency checks, lint and tests
+.github/workflows/shell.yml    — CI: bindings, Swift/TSan and minimum-OS tests
+.github/workflows/app.yml      — CI: published app, release inspection and test-host UI tests
 .github/workflows/gitleaks.yml — CI: gitleaks on push/PR
 LICENSE                       — MIT
 ```
 
 Source code lands where [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md) says: the Rust workspace in `core/`, and the Swift packages and Xcode project in `apple/`. Follow its dependency rules. A crate, target or dependency it does not list needs a change to the ADR first. The ADRs product code waited on are accepted. ADR-0004 is still open, because its two prototypes have to be built before it can be decided.
+
+Build the shell on Apple silicon with full Xcode: set `DEVELOPER_DIR` if needed, run `scripts/build-core shipping`, then open `apple/SpectroCapture.xcodeproj` and run the `SpectroCapture` scheme. Use `scripts/build-core test-controls` before building the test-host scheme. Generated bindings and the local XCFramework are ignored. See CONTRIBUTING.md for commands.
 
 ## 8. Vocabulary
 

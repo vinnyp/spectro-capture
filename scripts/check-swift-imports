@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Check direct imports and declared dependencies against ADR-0005, including app targets."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PACKAGE_DEPS = {
+    "SpectroBindingsFFI": set(),
+    "SpectroCore": {"SpectroBindingsFFI"},
+    "SystemSeams": set(),
+    "SystemSeamsTesting": {"SystemSeams", "SpectroCore"},
+    "SpectroUI": {"SpectroCore", "SystemSeams"},
+    "SpectroCoreTests": {"SpectroCore"},
+    "BoundaryTests": {"SpectroCore", "SystemSeamsTesting"},
+}
+APP_DEPS = {
+    "SpectroCapture": {"SpectroUI"},
+    "SpectroCaptureTestHost": {"SpectroUI", "SystemSeamsTesting"},
+    "SpectroCaptureUITests": set(),
+}
+# Explicit SDK allowlist: adding a framework is a reviewable change, not an escape hatch.
+SYSTEM_MODULES = {"Swift", "Foundation", "SwiftUI", "AppKit", "Testing", "XCTest",
+                  "Darwin", "CoreGraphics", "CoreFoundation", "Observation", "Dispatch",
+                  "Synchronization", "os", "OSLog", "Combine", "UniformTypeIdentifiers", "Accessibility"}
+
+
+def openstep(source):
+    """Parse the property-list subset used by a hand-kept pbxproj, without macOS tools."""
+    tokens = re.findall(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*|[{}()=;,]|[^\s{}()=;,]+', source, re.S)
+    tokens = [t for t in tokens if not t.startswith(("//", "/*"))]
+    position = 0
+
+    def value():
+        nonlocal position
+        token = tokens[position]
+        position += 1
+        if token == "{":
+            result = {}
+            while tokens[position] != "}":
+                key = value()
+                assert tokens[position] == "="
+                position += 1
+                result[key] = value()
+                assert tokens[position] == ";"
+                position += 1
+            position += 1
+            return result
+        if token == "(":
+            result = []
+            while tokens[position] != ")":
+                result.append(value())
+                if tokens[position] == ",":
+                    position += 1
+            position += 1
+            return result
+        return json.loads(token) if token.startswith('"') else token
+    return value()
+
+
+STRING_START = re.compile(r'(\#*)("""|")')
+
+
+def comment_end(source, i):
+    if source.startswith("//", i):
+        end = source.find("\n", i)
+        return len(source) if end < 0 else end
+    depth = 1
+    i += 2
+    while i < len(source) and depth:
+        if source.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif source.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
+def interpolation_end(source, i):
+    # i follows the opening parenthesis. Ignore the expression, including any
+    # nested literals/comments, without mistaking their quotes for the outer end.
+    depth = 1
+    while i < len(source) and depth:
+        if source.startswith(("//", "/*"), i):
+            i = comment_end(source, i)
+        elif match := STRING_START.match(source, i):
+            i = string_end(source, match)
+        else:
+            if source[i] == "(":
+                depth += 1
+            elif source[i] == ")":
+                depth -= 1
+            i += 1
+    return i
+
+
+def string_end(source, match):
+    hashes, quote = match.groups()
+    delimiter = quote + hashes
+    escape = "\\" + hashes
+    i = match.end()
+    while i < len(source):
+        if source.startswith(delimiter, i):
+            return i + len(delimiter)
+        if source.startswith(escape + "(", i):
+            i = interpolation_end(source, i + len(escape) + 1)
+        elif source.startswith(escape, i):
+            i += len(escape) + 1
+        else:
+            i += 1
+    return i
+
+
+def code_only(source):
+    # Preserve import tokens, erase nested Swift comments and literal contents.
+    result = []
+    i = 0
+    while i < len(source):
+        if source.startswith(("//", "/*"), i):
+            i = comment_end(source, i)
+            result.append(" ")
+        elif match := STRING_START.match(source, i):
+            i = string_end(source, match)
+            result.append(" ")
+        else:
+            result.append(source[i])
+            i += 1
+    return "".join(result)
+
+
+def scan(path, name, dependencies):
+    errors = []
+    for file in sorted(path.rglob("*.swift")):
+        # Only the exact generated symlink is exempt; handwritten files cannot opt out.
+        generated = (name == "SpectroCore" and file.name == "Bindings.swift"
+                     and file.is_symlink() and file.readlink() == Path("../../Generated/Swift/SpectroBindings.swift"))
+        source = code_only(file.read_text())
+        if not generated and re.search(r"@\s*unchecked\s+(?:Swift\s*\.\s*)?Sendable\b", source):
+            errors.append(f"{file}: handwritten @unchecked Sendable")
+        for module in re.findall(r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?(\w+)`?", source):
+            if "nix" in module.lower() and name != "NixDevice":
+                errors.append(f"{file}: vendor SDK import outside NixDevice: {module}")
+            elif module not in dependencies | SYSTEM_MODULES:
+                errors.append(f"{file}: {name} imports {module}, not a DIRECT declared dependency")
+    return errors
+
+
+def check(root, description=None):
+    package = root / "apple/SpectroKit"
+    if description is None:
+        description = json.loads(subprocess.check_output(
+            ["swift", "package", "--package-path", str(package), "dump-package"], text=True))
+    errors = []
+    seen = set()
+    for target in description["targets"]:
+        name = target["name"]
+        seen.add(name)
+        deps = set()
+        for dependency in target.get("dependencies", []):
+            for kind in ("byName", "target", "product"):
+                if kind in dependency:
+                    deps.add(dependency[kind][0])
+        if name not in PACKAGE_DEPS or deps != PACKAGE_DEPS[name]:
+            errors.append(f"{name}: declared dependencies {sorted(deps)} violate ADR-0005")
+        if target.get("type") != "binary":
+            path = package / (target.get("path") or (f"Tests/{name}" if target["type"] == "test" else f"Sources/{name}"))
+            errors.extend(scan(path, name, deps))
+    if seen != set(PACKAGE_DEPS):
+        errors.append("SpectroKit target set differs from the approved U3 layout")
+    project = openstep((root / "apple/SpectroCapture.xcodeproj/project.pbxproj").read_text())["objects"]
+    apps = set()
+    for target in project.values():
+        if target.get("isa") != "PBXNativeTarget":
+            continue
+        name = target["name"]
+        apps.add(name)
+        deps = {project[d]["productName"] for d in target.get("packageProductDependencies", [])}
+        if name not in APP_DEPS or deps != APP_DEPS[name]:
+            errors.append(f"{name}: app dependencies violate ADR-0005")
+        for group in target.get("fileSystemSynchronizedGroups", []):
+            errors.extend(scan(root / "apple" / project[group]["path"], name, deps))
+    if apps != set(APP_DEPS):
+        errors.append("App target set differs from the approved U3 layout")
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    args = parser.parse_args()
+    try:
+        errors = check(args.root.resolve())
+    except (OSError, ValueError, KeyError, AssertionError, IndexError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Swift import check could not run: {error}")
+    if errors:
+        sys.exit("\n".join(errors))
+    print("Swift direct imports, declared dependencies and Sendable checks passed.")
+
+
+if __name__ == "__main__":
+    main()

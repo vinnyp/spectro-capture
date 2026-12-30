@@ -1,0 +1,136 @@
+name: shell
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shell-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  imports:
+    timeout-minutes: 30
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/build-core shipping
+      - run: swift build --package-path apple/SpectroKit --explicit-target-dependency-import-check error
+      - run: scripts/check-swift-imports
+      - run: python3 -m unittest discover -s scripts/tests
+
+  swift-tests:
+    timeout-minutes: 30
+    runs-on: xcode-27
+    strategy:
+      matrix:
+        sanitizer: [none, thread]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/build-core test-controls
+      - name: Run Swift tests through SwiftPM
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          args=()
+          if [ "$SANITIZER" = thread ]; then args=(--sanitize thread); fi
+          scripts/run-tests-counted swift -- swift test --package-path apple/SpectroKit "${args[@]}"
+      - name: Build portable test products once
+        working-directory: apple/SpectroKit
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          tsan=NO
+          if [ "$SANITIZER" = thread ]; then tsan=YES; fi
+          xcodebuild -scheme SpectroKit-Package -destination 'platform=macOS,arch=arm64' -enableThreadSanitizer "$tsan" -derivedDataPath ../DerivedData/package build-for-testing
+      - name: Run the built products on the build OS
+        run: scripts/run-tests-counted swift -- xcodebuild -xctestrun apple/DerivedData/package/Build/Products/*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
+      - name: Package only our tests, preserving executable modes and bundle symlinks
+        run: |
+          scripts/check-vendor-symbols apple/DerivedData/package/Build/Products/Debug/BoundaryTests.xctest
+          cd apple/DerivedData/package/Build/Products
+          if find Debug/BoundaryTests.xctest -iname '*nix*' | grep -q .; then exit 1; fi
+          tar -czf "$RUNNER_TEMP/swift-tests.tgz" ./*.xctestrun Debug/BoundaryTests.xctest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-tests-${{ matrix.sanitizer }}
+          path: ${{ runner.temp }}/swift-tests.tgz
+          retention-days: 2
+
+  swift-tests-floor:
+    needs: swift-tests
+    timeout-minutes: 15
+    runs-on: macos-15
+    strategy:
+      matrix:
+        sanitizer: [none, thread]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swift-tests-${{ matrix.sanitizer }}
+      - run: tar -xzf swift-tests.tgz
+      # No build on the floor OS: a failure requires the KTD5/ADR-0006 review.
+      # Xcode 27 Swift Testing products cannot load here; run the XCTest bundle.
+      - run: scripts/run-tests-counted xctest -- xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' -only-testing:BoundaryTests test-without-building
+
+  rust-tests:
+    timeout-minutes: 30
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and run Rust tests on the build OS
+        working-directory: core
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked --workspace --all-features
+          cargo test --locked --workspace --no-run --message-format json > "$RUNNER_TEMP/rust-default.json"
+          cargo test --locked --workspace --all-features --no-run --message-format json > "$RUNNER_TEMP/rust-controls.json"
+      - name: Package only our Rust test executables
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          temp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          products = temp / 'rust-tests'
+          products.mkdir()
+          for variant in ['default', 'controls']:
+              for line in (temp / f'rust-{variant}.json').read_text().splitlines():
+                  item = json.loads(line)
+                  if item.get('reason') != 'compiler-artifact' or not item.get('profile', {}).get('test') or not item.get('executable'):
+                      continue
+                  name = item['target']['name']
+                  if 'nix' in name.lower():
+                      raise SystemExit('vendor product forbidden')
+                  shutil.copy2(item['executable'], products / f'{variant}-{pathlib.Path(item["executable"]).name}')
+          if not list(products.iterdir()):
+              raise SystemExit('no test executables')
+          PY
+          scripts/check-vendor-symbols "$RUNNER_TEMP/rust-tests"
+          tar -czf "$RUNNER_TEMP/rust-tests.tgz" -C "$RUNNER_TEMP" rust-tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-mac-tests
+          path: ${{ runner.temp }}/rust-tests.tgz
+          retention-days: 2
+
+  rust-tests-floor:
+    needs: rust-tests
+    timeout-minutes: 15
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-mac-tests
+      - run: tar -xzf rust-tests.tgz
+      - run: |
+          scripts/run-tests-counted rust -- bash -euo pipefail -c '
+            shopt -s nullglob
+            tests=(rust-tests/*)
+            if [ "${#tests[@]}" -eq 0 ]; then echo "no test executables" >&2; exit 1; fi
+            for test in "${tests[@]}"; do "$test"; done
+          '

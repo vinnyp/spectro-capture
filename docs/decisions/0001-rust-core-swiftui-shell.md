@@ -37,7 +37,7 @@ Additionally the spike **prices** (does not gate on) the boundary edit-compile-r
 ### Enforcement gates (part of this decision)
 
 - Rust core: `#![forbid(unsafe_code)]` in logic crates; `clippy -D warnings`; `cargo nextest` + property tests (color math validated against Munsell renotation fixtures) in hardware-free CI on every PR.
-- Swift shell and device layer: Swift 6 strict concurrency on from the first commit; Swift Testing for shell unit tests; XCTest for UI tests.
+- Swift shell and device layer: Swift 6 strict concurrency on from the first commit; Swift Testing for shell unit tests; XCTest for UI tests and for tests that must also run on macOS 15 ([ADR-0006](0006-minimum-macos-version.md), Decision 4).
 - **Cross-boundary contract test, permanent:** the spike's Swift-side fake (criterion 1) is kept as a CI test that exercises the *actual generated bindings* in both directions on every PR. UniFFI's generation-from-one-source and checksums close structural drift; this test is what catches semantic drift (threading, ordering, cancellation timing) that checksums cannot.
 - From the spike's sabotage evidence: a TSan test lane (`swift test --sanitize thread`) in CI; **zero handwritten `@unchecked Sendable`** enforced by a grep gate (the spike proved it unnecessary — criterion 3); debug thread/executor assertions in callback sinks; stream tests bounded by timeouts so a dropped continuation reads as a failure.
 - The `SpectroDevice` seam is also the FFI boundary: the mock implementation is pure Rust so agents and CI exercise the full core without hardware or a license key. Device-touching PRs still require human hardware verification — the one builder-side step agents cannot perform.

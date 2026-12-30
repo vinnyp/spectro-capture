@@ -121,7 +121,7 @@ All use a synthetic collection of rows A, B and C with three samples per row.
 - KTD2. **UniFFI is pinned to exactly 0.32.2, with synchronous foreign traits.** Research confirmed this path end to end under Swift 6 and the thread sanitizer. The binding generator is a binary target inside `spectro-ffi`, so no crate is added to ADR-0005's list.
 - KTD3. **One script, `scripts/build-core`, produces the Rust library for Swift.** It takes a required variant, `shipping` or `test-controls`; the second also exports the conformance suite. It builds the static library, generates the bindings and lays out one local XCFramework under `apple/SpectroKit/`, with the variant recorded beside it. A build step in each app target fails if the variant is the wrong one: `shipping` for the app, `test-controls` for the test host. The output is ignored by git, and CI runs the script once per variant. Developers, agents and CI all run it before any Swift build.
 - KTD4. **The Xcode project is kept in git without a generator.** Each app target has its own synchronized folder, and settings live in `.xcconfig` files, so adding a file does not edit the project file.
-- KTD5. **CI builds on GitHub's `xcode-27` runner and runs the tests there and on `macos-15`.** Running tests on macOS 15 that were built with Xcode 27 is untried. If it fails, U3 stops for an ADR-0006 amendment, because its Decision 4 says the build is not repeated.
+- KTD5. **CI builds on GitHub's `xcode-27` runner and runs the tests there and on `macos-15`.** Tests written with Swift Testing cannot load on macOS 15 when built with Xcode 27, so only the Rust and XCTest tests run there. ADR-0006 Decision 4 is amended to say so.
 - KTD6. **Import rules are checked twice.** SwiftPM's flag misses an undeclared import of an indirect dependency, so a separate scan compares each target's imports with its direct dependencies. A planted violation proves both checks still work.
 - KTD7. **Files made before gate G1 carry a development format version.** A build opens only the exact development version it knows and never upgrades one. Real format version 1 begins at G1, after the full table definitions are reviewed as ADR-0003 §2 requires.
 - KTD8. **Tables that slice 1 creates take their final shape now.** They allow the missing values that an imported reading has: no samples, averaging basis, spread, serial or firmware. Tables slice 1 does not use are added later.
@@ -466,7 +466,7 @@ No unit needs an instrument. CI never downloads the vendor SDK.
 | Risk | What the plan does |
 |---|---|
 | The Xcode license is not accepted on the build Mac, so nothing through Xcode has been tried | The owner runs `sudo xcodebuild -license` before U3. U3 is early, so surprises surface early |
-| Tests built with Xcode 27 may not run on macOS 15 | U3 tries it first. If it fails, U3 stops for an ADR-0006 amendment (KTD5) |
+| Tests built with Xcode 27 may not run on macOS 15 | Happened for Swift Testing tests. The boundary tests use XCTest, which loads there (KTD5, ADR-0006 Decision 4) |
 | Hosted UI tests may be unreliable | Most behavior is tested in Rust or in-process. UI tests cover only launch and the end-to-end path |
 | Slice 1 is mistaken for safe storage | KTD7's development version and gate G1 keep real data out |
 | Final screens are built before anyone has agreed how they look | The owner approved the design system on 2026-12-29, and approves the main screens before slice 4 |

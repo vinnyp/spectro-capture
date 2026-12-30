@@ -1,0 +1,30 @@
+[package]
+name = "spectro-ffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "spectro-bindgen"
+path = "src/bin/spectro-bindgen.rs"
+required-features = ["bindgen"]
+
+[lints]
+workspace = true
+
+[dependencies]
+uniffi = { version = "=0.32.2", default-features = false }
+spectro-engine = { path = "../spectro-engine" }
+spectro-device = { path = "../spectro-device" }
+spectro-catalog = { path = "../spectro-catalog" }
+spectro-color = { path = "../spectro-color" }
+
+[features]
+default = []
+# The generator and its CLI dependencies are absent from library builds.
+bindgen = ["uniffi/cli"]
+test-controls = ["spectro-engine/test-controls", "spectro-device/conformance"]

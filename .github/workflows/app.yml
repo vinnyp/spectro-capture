@@ -1,0 +1,74 @@
+name: app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    timeout-minutes: 30
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/build-core shipping
+      - run: scripts/check-core-library shipping apple/SpectroKit/Generated/SpectroFFI.xcframework/macos-arm64/libspectro_ffi.a
+      - run: xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -configuration Release -derivedDataPath apple/DerivedData/shipping build
+      - run: scripts/check-release-app apple/DerivedData/shipping/Build/Products/Release/SpectroCapture.app
+      - name: Reject the shipping core in the test host
+        run: |
+          if xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -derivedDataPath apple/DerivedData/wrong build > "$RUNNER_TEMP/wrong.log" 2>&1; then
+            cat "$RUNNER_TEMP/wrong.log"
+            exit 1
+          fi
+          grep 'SpectroCaptureTestHost requires scripts/build-core test-controls' "$RUNNER_TEMP/wrong.log"
+
+  ui-tests:
+    timeout-minutes: 30
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/build-core test-controls
+      - run: scripts/check-core-library test-controls apple/SpectroKit/Generated/SpectroFFI.xcframework/macos-arm64/libspectro_ffi.a
+      - run: xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost build-for-testing
+      - run: scripts/run-tests-counted xctest -- xcodebuild -xctestrun apple/DerivedData/testhost/Build/Products/*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building
+      - name: Reject the test host as a Release app
+        run: |
+          if scripts/check-release-app apple/DerivedData/testhost/Build/Products/Debug/SpectroCaptureTestHost.app > "$RUNNER_TEMP/inspection.log" 2>&1; then exit 1; fi
+          cat "$RUNNER_TEMP/inspection.log"
+          grep -i 'spectro_test_controls_marker' "$RUNNER_TEMP/inspection.log"
+          grep 'SystemSeamsTesting' "$RUNNER_TEMP/inspection.log"
+      - name: Reject test-controls in the published app
+        run: |
+          if xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -derivedDataPath apple/DerivedData/wrong build > "$RUNNER_TEMP/wrong.log" 2>&1; then exit 1; fi
+          grep 'SpectroCapture requires scripts/build-core shipping' "$RUNNER_TEMP/wrong.log"
+      - name: Package only our UI-test products
+        run: |
+          scripts/check-vendor-symbols apple/DerivedData/testhost/Build/Products/Debug/SpectroCaptureTestHost.app apple/DerivedData/testhost/Build/Products/Debug/SpectroCaptureUITests-Runner.app
+          cd apple/DerivedData/testhost/Build/Products
+          if find Debug/SpectroCaptureTestHost.app Debug/SpectroCaptureUITests-Runner.app -iname '*nix*' | grep -q .; then exit 1; fi
+          tar -czf "$RUNNER_TEMP/ui-tests.tgz" ./*.xctestrun Debug/SpectroCaptureTestHost.app Debug/SpectroCaptureUITests-Runner.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-products
+          path: ${{ runner.temp }}/ui-tests.tgz
+          retention-days: 2
+
+  ui-tests-floor:
+    needs: ui-tests
+    timeout-minutes: 15
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-test-products
+      - run: tar -xzf ui-tests.tgz
+      - run: scripts/run-tests-counted xctest -- xcodebuild -xctestrun ./*.xctestrun -destination 'platform=macOS,arch=arm64' test-without-building

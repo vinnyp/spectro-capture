@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Reject vendor evidence in packaged Mach-O binaries and static archives."""
+import sys
+from binary_checks import vendor_errors
+
+if len(sys.argv) < 2:
+    sys.exit("usage: scripts/check-vendor-symbols <product> [...]")
+try:
+    errors = vendor_errors(sys.argv[1:])
+except Exception as error:
+    sys.exit(f"Vendor inspection could not run: {error}")
+if errors:
+    sys.exit("\n".join(errors))
+print("Packaged binaries contain no vendor symbols.")

@@ -4,14 +4,60 @@ Thanks for your interest. Please read this whole document before opening a PR �
 
 ## Where the project is
 
-SpectroCapture is currently **design, not code**. The repository holds a product vision, product requirements, research briefs and the first accepted architecture decisions. No source code exists yet.
+The Rust workspace in `core/` follows [ADR-0005](docs/decisions/0005-module-layout-and-runtime.md). Read the product vision and accepted ADRs before changing code. New boundaries or dependencies need an ADR amendment.
 
-**Code contributions will open once the remaining architecture ADRs land** (see the [decision queue](docs/decisions/README.md#decision-queue)). Until then, the most useful way to contribute is to:
-- Read [`docs/product/vision.md`](docs/product/vision.md) and the research in [`docs/briefs/`](docs/briefs)
-- Open a GitHub Issue or Discussion if you spot a gap, a contradiction, or a question the research didn't answer
-- Weigh in on open questions once they're posted for discussion (see [AGENTS.md](AGENTS.md) §3 for the current Decided / Recommended / Open list)
+## Core checks
 
-If you show up with a PR that adds source code before an architecture ADR exists for the area it touches, expect it to be redirected to a design discussion first, not merged.
+Install Rust with rustup and Python 3. From the repository root:
+
+```sh
+cd core
+rustup show
+cargo install cargo-nextest --locked --version 0.9.154
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --workspace
+cargo nextest run --workspace --all-features
+cargo test --doc --workspace
+cd ..
+scripts/check-crate-deps
+python3 -m unittest discover -s scripts/tests
+```
+
+The toolchain file pins Rust 1.100.0, rustfmt and clippy. Core CI runs on Linux without hardware. Test controls are off by default; `--all-features` enables them.
+
+## Build and run the Mac shell
+
+Use full Xcode 27 on Apple silicon. The deployment target is macOS 15.0. If `xcode-select` points at Command Line Tools, select Xcode for this shell without changing the machine setting:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+scripts/build-core shipping
+open apple/SpectroCapture.xcodeproj
+```
+
+Run the `SpectroCapture` scheme. The placeholder window shows the linked Rust core version. For a command-line Release build and inspection:
+
+```sh
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -configuration Release -derivedDataPath apple/DerivedData/shipping build
+scripts/check-release-app apple/DerivedData/shipping/Build/Products/Release/SpectroCapture.app
+swift build --package-path apple/SpectroKit --explicit-target-dependency-import-check error
+scripts/check-swift-imports
+swift test --package-path apple/SpectroKit
+swift test --package-path apple/SpectroKit --sanitize thread
+```
+
+Build the test host with its own core variant, then run the launch test:
+
+```sh
+scripts/build-core test-controls
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost test
+```
+
+Allow Xcode's UI-test runner to control the Mac when macOS requests permission. Each app target rejects the other core variant. Regenerate `shipping` before returning to the published app. Do not run a Swift build while replacing the generated core. Both variants use local ad hoc signing and contain no vendor SDK. Development builds are unsandboxed pending ADR-0007.
+
+Shell and App CI build on `xcode-27`; the same test products run there and on `macos-15` without rebuilding. Artifacts contain only this project's test products, with short retention.
 
 ## Ground rules
 
@@ -29,7 +75,7 @@ These apply to every contribution, code or otherwise. See [AGENTS.md](AGENTS.md)
 4. A maintainer reviews it. Expect discussion before merge, especially for anything touching scope or architecture.
 5. Once approved, a maintainer merges it. Nobody pushes directly to `main`.
 
-Once code exists: any PR that touches device-facing code should carry the `needs-hardware-verify` label. That label is **proposed, not yet created** — if you open the first such PR, create it.
+Any PR that touches device-facing code should carry the `needs-hardware-verify` label. That label is **proposed, not yet created** — if you open the first such PR, create it.
 
 ## Testing without hardware
 
@@ -73,7 +119,7 @@ with `Context`, `Decision`, and `Consequences` sections. A recommendation in a r
 
 ## Code style
 
-Not yet defined. SwiftFormat/SwiftLint configuration will land with the first code PR, once the architecture ADRs settle what the codebase looks like. Don't assume a style convention that isn't written down yet.
+Rust uses rustfmt and the workspace lints. CI treats clippy warnings as errors. Swift uses Swift 6 strict concurrency. Handwritten `@unchecked Sendable` and imports outside direct target dependencies fail `scripts/check-swift-imports`.
 
 ## Reporting issues
 

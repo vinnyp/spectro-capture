@@ -1,0 +1,18 @@
+[package]
+name = "spectro-store"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+spectro-catalog = { path = "../spectro-catalog" }
+spectro-color = { path = "../spectro-color" }
+spectro-device = { path = "../spectro-device" }
+
+[features]
+default = []
+test-controls = []
