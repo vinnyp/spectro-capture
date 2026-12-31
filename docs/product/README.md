@@ -28,7 +28,7 @@ The PRD is [prd-device-management.md](device-management/prd-device-management.md
 
 ### 2. Capture Mode
 
-The heads-down loop, and the product bet made tangible. The scan queue and row auto-advance · 1–5 sample averaging · inline per-scan failure handling (retry / skip / flag-row) and the dead-letter queue · ad-hoc single capture · session durability and resumability across launches.
+The heads-down loop, and the product bet made tangible. The scan queue, which advances on each save · 1–5 sample averaging · inline per-scan failure handling (retry / skip / flag-row) and the dead-letter queue · ad-hoc single capture · session durability and resumability across launches.
 
 The PRD is [prd-capture-mode.md](capture-mode/prd-capture-mode.md), with three companion files: the acceptance scenarios (stable UJ anchors) in [prd-capture-mode-journeys.md](capture-mode/prd-capture-mode-journeys.md), the shipping error and state copy in [prd-capture-mode-copy.md](capture-mode/prd-capture-mode-copy.md), and the answers to closed open questions in [prd-capture-mode-oq-results.md](capture-mode/prd-capture-mode-oq-results.md). Owner decisions are in [prd-capture-mode-fences.md](capture-mode/prd-capture-mode-fences.md). CSV inventory import moved out of this PRD under fence F49 and is now [Inventory Import](#3-inventory-import). F51–F69 agent-build amendment: peer review closed 2026-09-18 (PR #20); re-locked on merge.
 

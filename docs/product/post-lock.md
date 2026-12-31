@@ -149,6 +149,7 @@ Cross-document:
 - [x] **DF** — OQ 2 distinguishes ADR-0003's required SQLite features from ADR-0006's macOS floor; owner ratifies the reader floor after both. — PR #17 agent-build amendment.
 - [ ] **QC & Comparison** — when that PRD is written, a QC ΔE comparison against an imported canonical value works as against any other, the imported mark showing ([Import F79](import/prd-inventory-import-fences.md), owner decision N11 of the [Nix Toolkit import review log](../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-0--owner-adjudication-2026-09-26)).
 
+- [ ] **Capture** — peer review of F81 (sample preview, re-take any sample, "Save and continue") against every row it names, and against Device R5.2 and R5.10, whose held reading is now one the operator has accepted.
 - [x] **DF / Device / Capture / Collection Mode / Export / Import** — peer review of the 2026-12-29 owner decisions (DF F71–F73 and F75–F78, Device F34 and F35, Capture F78–F80, Collection Mode F224 and F225, Export F36), before the first build PR that carries any of their rows. — done 2026-12-29, [review log](../agent-reviews/2026-12-29-owner-decisions-peer-review.md).
 - [ ] **Collection Mode** — a place and wording for DF F72's "updating" mark, before the slice that builds recalculation.
 - [ ] **Collection Mode** — an upper bound on how long All items search may take to load (R8.2), set from a measurement on the slowest supported Mac.

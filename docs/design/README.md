@@ -92,7 +92,18 @@ Shows which sample of the current swatch is next.
 - Draw one block per sample, from 1 to 5. Fill a block with `leaf` only when its sample has been accepted.
 - Half-fill the block while a scan is running. Do not animate it: the instrument sets the pace and the app can't predict it.
 - Outline the block in `caution` with a cross when a scan fails. The accepted blocks stay filled.
+- When a sample is being taken again, empty its own block and leave the others filled.
 - Pair each change with its sound. The counter is the second sense, not the only one.
+
+### Samples
+
+Shows each sample of the current swatch, so a wrong one can be spotted and taken again.
+
+- Draw one place per sample from the start, in order, so nothing moves as samples land.
+- Set the places in one strip of `surround` under the tag. Chips never sit on `sage`.
+- Fill a place only with that sample's own color. An empty place is the empty chip, with its outline and dash.
+- Put the sample's name, its marks and its “Re-take” button beside the chip, never on it.
+- When every place is filled, “Save and continue” takes the trigger's position as the view's one primary button.
 
 ### Recents strip
 
