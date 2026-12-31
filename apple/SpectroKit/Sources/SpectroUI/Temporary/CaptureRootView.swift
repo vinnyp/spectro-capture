@@ -152,6 +152,8 @@ public struct CaptureRootView: View {
                     VStack(alignment: .trailing, spacing: 12) {
                         Button(Copy.scan, action: scan)
                             .buttonStyle(DesignButtonStyle(.primary, large: true))
+                            // Return presses Scan, so the ring goes here. Around the whole area it looks like a border.
+                            .designFocusRing(captureFocused)
                             .accessibilityIdentifier("scan")
                         Text(position).accessibilityIdentifier("position")
                         CaptureTallies(rows: model.rows, captured: model.captured)
@@ -175,10 +177,9 @@ public struct CaptureRootView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 260, alignment: .leading)
-        // Behind the controls, not around them, so its focus never rings the Scan button too.
+        // Behind the controls, not around them, so a focused control keeps its own key presses.
         .background { captureFocus }
         .background(DesignTokens.color(model.state == .halted || model.state == .fatal ? "caution-wash" : "sage", scheme))
-        .designFocusRing(captureFocused)
         // A click anywhere here, the tag included, brings the scan key back.
         .simultaneousGesture(TapGesture().onEnded { if model.scanAvailable { captureFocused = true } })
         .accessibilityElement(children: .contain)
