@@ -741,11 +741,11 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 **Supersedes:** R4.19's "discards the last sample of the current set and nothing else", and saving on the last sample's arrival (R4.13, M1). The save itself still advances the queue with no further action (R4.14).
 
-**Claude's, for the owner to change:** the label "Save and continue"; Return doing it; and the single-sample case waiting too.
+**Claude's, for the owner to change:** the label "Save and continue"; Return doing it; the single-sample case waiting too; and LOCKOUT_WINDOW also following a save.
 
 **Not decided:** whether the instrument's own button, if the app can receive it (OQ 2), also accepts a set. Until then a press of it is rejected like any other trigger press.
 
-**Carried by:** R4.3, R4.4, R4.13, R4.15, R4.19, R4.27, R4.28, R7.2, M1, M11, OQ 25, Row transitions, Surfaces, R11.15a, §12's Labels paragraph, UJ3-a, UJ3-e, UJ3.2-a, UJ3.2-d–g.
+**Carried by:** R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, M1, M11, OQ 25, Row transitions, Surfaces, R11.15a, §12's Labels paragraph, UJ3-a, UJ3-c, UJ3-e, UJ3.2-a, UJ3.2-d–g.
 
 ## Fence → row map
 
@@ -779,7 +779,7 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F78** no mid-session sample-count change — R1.3, OQ 9, Traceability.
 - **F79** the on-screen trigger's label — R4.1, §12's Labels paragraph, Traceability.
 - **F80** a press while a row is saving — R4.3.
-- **F81** sample preview, re-take any, accept the set — R4.3, R4.4, R4.13, R4.15, R4.19, R4.27, R4.28, R7.2, R11.15a, M1, M11, OQ 25, Row transitions, Surfaces, §12's Labels paragraph, Traceability.
+- **F81** sample preview, re-take any, accept the set — R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, R11.15a, M1, M11, OQ 25, Row transitions, Surfaces, §12's Labels paragraph, Traceability.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings

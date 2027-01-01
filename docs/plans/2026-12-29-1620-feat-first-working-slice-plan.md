@@ -84,11 +84,11 @@ All use a synthetic collection of rows A, B and C with three samples per row.
 - AE1. **Covers R1, R2.** Given a clean Mac, when the user accepts the suggested location, quits and relaunches, then one file exists and the question is not asked again.
 - AE2. **Covers R4, R5, R6.** Given no license and no hardware, when the user picks the Demo Device and starts a session, then no license prompt appears, the simulated indicator is visible and row A is current.
 - AE3. **Covers R7, R8, R11.** Given a scan held open, when the user presses the trigger five times, then five rejection sounds play and exactly one measurement was requested.
-- AE4. **Covers R9, R10, R12.** Given row A at two of three samples, when the third arrives, then all three samples and the mean are in the file before the row confirmation, and B becomes current.
+- AE4. **Covers R9, R10, R12.** Given row A at two of three samples, when the third arrives and the user saves, then all three samples and the mean are in the file before the row confirmation, and B becomes current.
 - AE5. **Covers R13.** Given a saved color outside sRGB, when the list is shown, then its chip carries the outside-sRGB mark and rows B and C have empty chips.
 - AE6. **Covers R15.** Given A saved and B at two of three samples, when the user quits, relaunches, picks the Demo Device and resumes, then A appears once and B starts at its first sample.
 - AE7. **Covers R15.** Given a save that committed just before the app was killed, when it reopens, then the reading is present once and the next pending row is current.
-- AE8. **Covers R16.** Given C at two of three samples and A and B captured, when the third arrives and the user presses again, then the session is complete and no measurement is requested.
+- AE8. **Covers R16.** Given C at two of three samples and A and B captured, when the third arrives, the user saves and then presses again, then the session is complete and no measurement is requested.
 - AE9. **Covers R17.** Given a store that refuses the write, when a complete row is saved, then there is no row confirmation, no advance, and the failure is named.
 - AE10. **Covers R3.** Given the app has the file open, when a second copy starts, then it is refused. After the first copy is killed, the file opens.
 - AE11. **Covers R18.** Given the open file is renamed in the middle of a row, when the complete row is saved, then nothing is reported saved and earlier readings are intact in the renamed file.
