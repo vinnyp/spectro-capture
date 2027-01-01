@@ -14,6 +14,8 @@ import SystemSeamsTesting
     func connect(device: String, initiator: Initiator) throws { calls.append("connect:\(device)") }
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
+    func saveRow(row: Int64) throws { calls.append("save:\(row)") }
+    func retakeSample(row: Int64, index: UInt8) throws { calls.append("retake:\(row):\(index)") }
     func trigger() throws { presses += 1 }
     func loadCollection(id: Int64) throws { calls.append("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws {}
@@ -59,11 +61,11 @@ import SystemSeamsTesting
 @MainActor final class ViewWindow {
     let window: NSWindow
     let host: NSHostingView<AnyView>
-    init<V: View>(_ view: V) {
+    init<V: View>(_ view: V, width: CGFloat = 1100, height: CGFloat = 760) {
         _ = NSApplication.shared
         // SwiftUI builds its in-process AX tree only after an accessibility client opts in.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        window = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 1100, height: 760),
+        window = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: width, height: height),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         host = NSHostingView(rootView: AnyView(view))
@@ -500,3 +502,86 @@ extension CaptureViewTests {
         #expect(try #require(host.find("collection.1")).value(forKey: "accessibilityEnabled") as? Bool == false)
     }
 }
+
+extension CaptureViewTests {
+    @Test func sampleStripRetakeAndReturnSaveInBothThemes() async throws {
+        for theme in [ColorScheme.light, .dark] {
+            let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+            let host = ViewWindow(CaptureRootView(model: fixture.model).environment(\.colorScheme, theme))
+            defer { host.close() }
+            await host.settleAsync(); fixture.capturing(); await host.settleAsync()
+            for n in 1...3 {
+                #expect(host.find("sample.\(n)") != nil)
+                #expect(host.find("retake.\(n)") == nil)
+            }
+            for n: UInt8 in 1...3 {
+                fixture.model.consume(.sampleAccepted(row: 2, index: n, color: ViewFixture.color, accepted: n, needed: 3))
+            }
+            await host.settleAsync()
+            let save = try #require(host.find("save"))
+            #expect(host.text(save, "accessibilityLabel") == "Save and continue")
+            #expect(host.find("scan") == nil)
+            for n in 1...3 { #expect(host.find("retake.\(n)") != nil) }
+            try host.press("retake.2"); await host.settleAsync()
+            #expect(fixture.engine.calls.last == "retake:2:2")
+            fixture.model.consume(.sampleRetaken(row: 2, index: 2, accepted: 2, needed: 3))
+            await host.settleAsync()
+            #expect(host.find("retake.2") == nil)
+            #expect(host.find("retake.1") != nil && host.find("retake.3") != nil)
+            #expect(host.text(try #require(host.find("counter")), "accessibilityLabel") == "sample 2 of 3")
+            try await host.key(); #expect(fixture.engine.presses == 1)
+            fixture.model.consume(.triggerAccepted(connection: 1, operation: 1)); await host.settleAsync()
+            #expect(try #require(host.find("retake.1")).value(forKey: "accessibilityEnabled") as? Bool == false)
+            fixture.model.consume(.sampleAccepted(row: 2, index: 2, color: ViewFixture.color, accepted: 3, needed: 3))
+            await host.settleAsync()
+            #expect(host.text(try #require(host.find("counter")), "accessibilityValue") == "All samples taken")
+            try await host.key(); #expect(fixture.engine.calls.last == "save:2")
+            try host.press("save"); #expect(fixture.engine.calls.filter { $0 == "save:2" }.count == 2)
+            fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()
+            #expect(try #require(host.find("retake.2")).value(forKey: "accessibilityEnabled") as? Bool == false)
+        }
+    }
+}
+
+#if DEBUG
+extension CaptureViewTests {
+    @Test func fiveSamplesFitMinimumWindowInBothThemes() async throws {
+        for (name, theme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+            let model = CapturePreviewScenario.reviewFive.model()
+            let host = ViewWindow(CaptureRootView(model: model).environment(\.colorScheme, theme), width: 1000, height: 680)
+            defer { host.close() }
+            await host.settleAsync()
+            #expect(host.host.bounds.width == 1000 && host.host.bounds.height == 680)
+            for n in 1...5 {
+                for id in ["sample.\(n)", "retake.\(n)", "save"] {
+                    let element = try #require(host.find(id))
+                    let frame = try #require(element.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+                    #expect(frame.width > 0 && frame.height > 0)
+                    #expect(host.window.frame.insetBy(dx: -1, dy: -1).contains(frame), "\(id): \(frame)")
+                }
+            }
+            func frame(_ id: String) throws -> NSRect {
+                let element = try #require(host.find(id))
+                return try #require(element.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+            }
+            let capture = try frame("capture-area"), code = try frame("current-code"), sample = try frame("sample.1")
+            let indicator = try frame("simulated")
+            #expect(capture.contains(code))
+            #expect(sample.maxY <= code.minY)
+            #expect(indicator.maxY <= sample.minY)
+            #expect(indicator.height >= 32)
+            let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+            #expect(table.visibleRect.height >= 28)
+            let tableFrame = host.window.convertToScreen(table.convert(table.visibleRect, to: nil))
+            #expect(tableFrame.maxY <= indicator.minY)
+            if let directory = ProcessInfo.processInfo.environment["CAPTURE_SAMPLE_RENDER_DIR"] {
+                try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+                let rep = try #require(host.host.bitmapImageRepForCachingDisplay(in: host.host.bounds))
+                host.host.cacheDisplay(in: host.host.bounds, to: rep)
+                try #require(rep.representation(using: .png, properties: [:]))
+                    .write(to: URL(fileURLWithPath: directory).appendingPathComponent("review-five-\(name).png"))
+            }
+        }
+    }
+}
+#endif

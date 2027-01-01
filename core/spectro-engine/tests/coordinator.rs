@@ -1471,14 +1471,16 @@ fn scan_result_after_sleep_is_stale_and_next_set_restarts() {
     };
     measured(&h, c, operation);
     assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
-    assert_eq!(
+    assert!(matches!(
         h.events.recv_timeout(GUARD).unwrap(),
         EngineEvent::SampleAccepted {
             row: 1,
+            index: 1,
             accepted: 1,
-            needed: 3
+            needed: 3,
+            ..
         }
-    );
+    ));
 }
 
 #[test]

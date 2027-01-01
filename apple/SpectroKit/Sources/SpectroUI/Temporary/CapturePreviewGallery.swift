@@ -5,7 +5,7 @@ import SwiftUI
 import SystemSeams
 
 enum CapturePreviewScenario: String, CaseIterable {
-    case place, opening, ready, connecting, connected, resume, waiting, scanning, saving, halted, finished, quitting, fatal
+    case place, opening, ready, connecting, connected, resume, waiting, scanning, review, retaken, reviewFive, saving, halted, finished, quitting, fatal
     case batteryBlocked, storageBlocked, calibrationBlocked, warnings, muted
     case missing, notOurs, newerFormat, damaged, noPermission, noRoom, secondCopyRunning
     case lockUnavailable, logFromAnotherFile, nameTaken, placeGone, busy, other
@@ -31,7 +31,7 @@ enum CapturePreviewScenario: String, CaseIterable {
         model.consume(.fileReady(path: "/tmp/synthetic.sqlite", collections: [
             CollectionSummary(id: 1, name: "Studio samples", total: 12, captured: 2, resumeAvailable: self == .resume)]))
         let color = RowColor(l: 43.5, a: -15.5, b: -19.2, c: 24.7, h: 231.1, xyz: [12, 14, 24], outsideSrgb: false)
-        let collection = SpectroCore.Collection(id: 1, name: "Studio samples", samplesPerRow: 3,
+        let collection = SpectroCore.Collection(id: 1, name: "Studio samples", samplesPerRow: self == .reviewFive ? 5 : 3,
             scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: 3)
         let vivid = RowColor(l: 55, a: 84, b: 66, c: 106.8, h: 38.2, xyz: [60, 30, 5], outsideSrgb: true)
         let finished = self == .finished
@@ -58,8 +58,17 @@ enum CapturePreviewScenario: String, CaseIterable {
                 authorization: .notApplicableSimulated, storage: self == .storageBlocked ? .block : .pass, mutedAudio: self == .muted)))
             return model
         }
-        model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 3, samplesNeeded: 3))
-        model.consume(.sampleAccepted(row: 3, accepted: 1, needed: 3))
+        model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 3, samplesNeeded: self == .reviewFive ? 5 : 3))
+        model.consume(.sampleAccepted(row: 3, index: 1, color: color, accepted: 1, needed: self == .reviewFive ? 5 : 3))
+        if [.review, .retaken, .reviewFive].contains(self) {
+            let colors = [color, vivid, RowColor(l: 70, a: -20, b: 40, c: 44.7, h: 116.6,
+                xyz: [35, 40, 20], outsideSrgb: false), vivid, color]
+            let count: UInt8 = self == .reviewFive ? 5 : 3
+            for index: UInt8 in 2...count {
+                model.consume(.sampleAccepted(row: 3, index: index, color: colors[Int(index) - 1], accepted: index, needed: count))
+            }
+            if self == .retaken { model.consume(.sampleRetaken(row: 3, index: 2, accepted: 2, needed: 3)) }
+        }
         switch self {
         case .scanning: model.consume(.triggerAccepted(connection: 1, operation: 1))
         case .saving: model.consume(.savingRow(row: 3))
@@ -79,6 +88,8 @@ enum CapturePreviewScenario: String, CaseIterable {
     func connect(device: String, initiator: Initiator) throws {}
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws {}
+    func saveRow(row: Int64) throws {}
+    func retakeSample(row: Int64, index: UInt8) throws {}
     func trigger() throws {}
     func loadCollection(id: Int64) throws {}
     func createCollection(name: String, rows: [NewItem]) throws {}

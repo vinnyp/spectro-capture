@@ -188,6 +188,9 @@ impl Harness {
         assert!(matches!(self.next(), EngineEvent::Connected { .. }));
     }
     fn start(&self) -> (i64, i64) {
+        self.start_with(3)
+    }
+    fn start_with(&self, needed: u8) -> (i64, i64) {
         self.engine
             .start_capture(
                 1,
@@ -207,11 +210,12 @@ impl Harness {
             collection: 1,
             resumed: _,
             current_row,
-            samples_needed: 3,
+            samples_needed,
         } = self.next()
         else {
             panic!()
         };
+        assert_eq!(samples_needed, needed);
         assert!(matches!(self.next(), EngineEvent::SessionStarted { .. }));
         (session, current_row)
     }
@@ -232,14 +236,18 @@ impl Harness {
             .manual
             .advance(spectro_device_sim::DEMO_SCAN_CYCLE);
         assert!(matches!(self.next(), EngineEvent::Measurement { .. }));
-        assert_eq!(
-            self.next(),
-            EngineEvent::SampleAccepted {
-                row,
-                accepted,
-                needed: 3
-            }
-        );
+        let EngineEvent::SampleAccepted {
+            row: got,
+            index,
+            accepted: count,
+            needed,
+            color,
+        } = self.next()
+        else {
+            panic!()
+        };
+        assert_eq!((got, index, count, needed), (row, accepted, accepted, 3));
+        assert!(color.l.is_finite());
     }
     fn sample(&self, row: i64, n: u8) {
         self.press();
@@ -249,7 +257,7 @@ impl Harness {
         for n in 1..=3 {
             self.sample(row, n);
         }
-        assert_eq!(self.next(), EngineEvent::SavingRow { row });
+        self.confirm(row);
         let EngineEvent::RowSaved {
             row: saved,
             color,
@@ -273,9 +281,17 @@ impl Harness {
         );
         color
     }
+    fn confirm(&self, row: i64) {
+        self.engine.save_row(row).unwrap();
+        assert_eq!(self.next(), EngineEvent::SavingRow { row });
+    }
     fn quit(&self) {
         self.engine.prepare_to_quit().unwrap();
-        assert_eq!(self.next(), EngineEvent::ReadyToQuit);
+        let mut event = self.next();
+        if matches!(event, EngineEvent::SamplesDiscarded { .. }) {
+            event = self.next();
+        }
+        assert_eq!(event, EngineEvent::ReadyToQuit);
         self.engine.prepare_to_quit().unwrap();
         self.engine.trigger().unwrap();
         assert_eq!(
@@ -350,12 +366,14 @@ fn exact_scan_order_commits_before_confirmation_and_completes() {
             h.next(),
             EngineEvent::SampleAccepted {
                 row,
+                index: n,
+                color: sample_color(u64::from(n - 1)),
                 accepted: n,
                 needed: 3
             }
         );
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row });
+    h.confirm(row);
     let EngineEvent::RowSaved {
         row: saved,
         color,
@@ -597,10 +615,10 @@ fn moved_file_refuses_last_sample_and_keeps_prior_reading() {
                 outcome: SaveOutcome::NotSaved,
             }
             | EngineEvent::Measurement { .. }
-            | EngineEvent::SampleAccepted { row: 2, .. }
             | EngineEvent::SavingRow { row: 2 }
             | EngineEvent::SamplesDiscarded { row: 2, .. }
             | EngineEvent::StaleResult { .. } => {}
+            EngineEvent::SampleAccepted { row: 2, .. } => h.engine.save_row(2).unwrap(),
             EngineEvent::TriggerRejected {
                 reason: Rejection::SessionHalted,
             } => answered = true,
@@ -640,7 +658,7 @@ fn every_save_failure_halts_without_advance_or_confirmation() {
         for n in 1..=3 {
             h.sample(1, n);
         }
-        assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+        h.confirm(1);
         assert_eq!(
             h.next(),
             EngineEvent::SaveRefused {
@@ -724,7 +742,7 @@ fn held_save_rejects_presses_ignores_sleep_and_quit_waits_by_message() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     hold.wait();
     for _ in 0..5 {
         h.engine.trigger().unwrap();
@@ -776,7 +794,7 @@ fn a_save_that_finishes_after_a_disconnect_is_still_confirmed() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     hold.wait();
     h.engine.disconnect().unwrap();
     assert_eq!(
@@ -825,7 +843,7 @@ fn uncertain_commit_stays_halted_until_close_and_reopen() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     assert_eq!(
         h.next(),
         EngineEvent::SaveRefused {
@@ -875,7 +893,7 @@ fn successful_commit_into_moved_file_is_named_and_never_confirmed() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     assert_eq!(
         h.next(),
         EngineEvent::SaveRefused {
@@ -1097,7 +1115,7 @@ fn a_save_that_fails_after_a_disconnect_is_named_and_cancels_the_quit() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     hold.wait();
     h.engine.disconnect().unwrap();
     assert_eq!(
@@ -1264,7 +1282,7 @@ fn unknown_commit_blocks_writes_already_queued_behind_the_save() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     hold.wait();
     h.engine
         .create_collection("Must not be written".into(), vec![])
@@ -1403,7 +1421,7 @@ fn quitting_stays_open_when_the_save_it_waited_for_fails() {
         .unwrap();
     entered.recv_timeout(GUARD).unwrap();
     h.sample(1, 3);
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     h.engine.prepare_to_quit().unwrap();
     release.send(()).unwrap();
     assert_eq!(
@@ -1478,7 +1496,7 @@ fn a_collection_changed_by_another_tool_stops_the_session_without_a_crash() {
     assert!(changed.success());
     h.sample(1, 2);
     h.sample(1, 3);
-    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    h.confirm(1);
     assert!(matches!(h.next(), EngineEvent::RowSaved { row: 1, .. }));
     assert_eq!(
         h.next(),
@@ -1557,4 +1575,358 @@ fn assert_completion(h: &Harness) {
             "SELECT sum(elapsed_ms) FROM session WHERE collection_id=1"
         )
     );
+}
+
+#[test]
+fn review_waits_and_retake_preserves_places_mean_and_latest_time() {
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    for n in 1..=3 {
+        h.sample(1, n);
+    }
+    h.engine.trigger().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::SetWaiting
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
+    assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
+    h.engine.retake_sample(1, 2).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::SampleRetaken {
+            row: 1,
+            index: 2,
+            accepted: 2,
+            needed: 3
+        }
+    );
+    h.press();
+    h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
+    let EngineEvent::Measurement { value, .. } = h.next() else {
+        panic!()
+    };
+    // The refused trigger did not ask the Demo Device for a measurement.
+    assert_eq!(
+        value,
+        spectro_device_sim::synthetic_result(&spectro_device_sim::demo_state(), 3)
+    );
+    assert!(matches!(
+        h.next(),
+        EngineEvent::SampleAccepted {
+            row: 1,
+            index: 2,
+            accepted: 3,
+            needed: 3,
+            ..
+        }
+    ));
+    h.engine.save_row(1).unwrap();
+    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    assert!(matches!(
+        h.next(),
+        EngineEvent::RowSaved {
+            row: 1,
+            next_row: Some(2),
+            ..
+        }
+    ));
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "1");
+    h.quit();
+
+    let (_dir, mut writer, mut capture) = pure_capture(3);
+    let state = spectro_device_sim::demo_state();
+    let at = |i| format!("1970-01-01T00:00:0{i}.000Z");
+    for i in 0..3 {
+        capture
+            .sample(1, spectro_device_sim::synthetic_result(&state, i), at(i))
+            .unwrap();
+    }
+    assert!(capture.retake(2));
+    assert!(capture.retake(1));
+    assert_eq!(capture.accepted(), 1);
+    assert!(!capture.retake(1));
+    let (index, _) = capture
+        .sample(1, spectro_device_sim::synthetic_result(&state, 3), at(4))
+        .unwrap();
+    assert_eq!(index, 1);
+    let (index, _) = capture
+        .sample(1, spectro_device_sim::synthetic_result(&state, 4), at(3))
+        .unwrap();
+    assert_eq!(index, 2);
+    let reading = capture.reading(at(5)).unwrap();
+    assert_eq!(reading.measured_at, at(4));
+    let curves = [3, 4, 2].map(|i| spectro_device_sim::synthetic_result(&state, i));
+    for (sample, expected) in reading.samples.iter().zip(&curves) {
+        assert_eq!(
+            sample.values[0].spectrum.as_ref().unwrap().values,
+            expected.modes[0].spectrum.as_ref().unwrap().reflectances()
+        );
+    }
+    let slices = curves
+        .iter()
+        .map(|m| m.modes[0].spectrum.as_ref().unwrap().reflectances())
+        .collect::<Vec<_>>();
+    let mean = spectro_color::mean_spectra(400., 10., &slices).unwrap();
+    assert_eq!(
+        reading.values[0].spectrum.as_ref().unwrap().values,
+        mean.values
+    );
+    let id = writer.save_set(&reading, 5000).unwrap();
+    assert_eq!(writer.reader().unwrap().reading(id).unwrap(), reading);
+}
+
+#[test]
+fn single_sample_preview_is_its_saved_color_and_invalid_color_is_not_added() {
+    let (_dir, _w, mut capture) = pure_capture(1);
+    let state = spectro_device_sim::demo_state();
+    let (_, color) = capture
+        .sample(
+            1,
+            spectro_device_sim::synthetic_result(&state, 0),
+            "1970-01-01T00:00:00.000Z".into(),
+        )
+        .unwrap();
+    let reading = capture.reading("1970-01-01T00:00:01.000Z".into()).unwrap();
+    assert_eq!(
+        color,
+        RowColor::from(reading.derived[0].color.as_ref().unwrap())
+    );
+    capture.discard();
+    let mut value = spectro_device_sim::synthetic_result(&state, 0);
+    value.modes[1].spectrum = None;
+    value.modes[1].color = Some(InstrumentColor {
+        xyz: [f64::NAN, 0., 0.],
+        illuminant: "D50".into(),
+        observer: "2".into(),
+    });
+    assert!(
+        capture
+            .sample(1, value, "1970-01-01T00:00:00.000Z".into())
+            .is_err()
+    );
+    assert_eq!(capture.accepted(), 0);
+}
+
+#[test]
+fn review_discarded_on_sleep_disconnect_end_and_quit() {
+    for action in 0..4 {
+        let h = Harness::new(2);
+        h.connect();
+        h.start();
+        for n in 1..=3 {
+            h.sample(1, n);
+        }
+        match action {
+            0 => h.engine.system_will_sleep().unwrap(),
+            1 => h.engine.disconnect().unwrap(),
+            2 => h.engine.end_session().unwrap(),
+            _ => h.engine.prepare_to_quit().unwrap(),
+        }
+        let reason = match action {
+            0 => DiscardReason::Sleep,
+            1 => DiscardReason::Halted,
+            _ => DiscardReason::Ended,
+        };
+        assert_eq!(h.next(), EngineEvent::SamplesDiscarded { row: 1, reason });
+        match action {
+            0 => {
+                h.sample(1, 1);
+                h.quit();
+            }
+            1 => {
+                assert_eq!(
+                    h.next(),
+                    EngineEvent::Halted {
+                        cause: HaltCause::Disconnected
+                    }
+                );
+                assert_eq!(h.next(), EngineEvent::Disconnected);
+                h.quit();
+            }
+            2 => {
+                assert_eq!(h.next(), EngineEvent::SessionEnded);
+                h.quit();
+            }
+            _ => assert_eq!(h.next(), EngineEvent::ReadyToQuit),
+        }
+        assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
+        assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
+    }
+}
+
+#[test]
+fn save_and_retake_refusals_leave_samples_and_counters_alone() {
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::NothingToSave
+        }
+    );
+    h.sample(1, 1);
+    for (row, index) in [(2, 1), (1, 0), (1, 4), (1, 2)] {
+        h.engine.retake_sample(row, index).unwrap();
+        assert_eq!(
+            h.next(),
+            EngineEvent::TriggerRejected {
+                reason: Rejection::NoSuchSample
+            }
+        );
+    }
+    h.press();
+    h.engine.retake_sample(1, 1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::ScanInFlight
+        }
+    );
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::ScanInFlight
+        }
+    );
+    h.arrive(1, 2);
+    h.sample(1, 3);
+    h.engine.save_row(2).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::NothingToSave
+        }
+    );
+    h.engine.save_row(1).unwrap();
+    assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
+    assert!(matches!(h.next(), EngineEvent::RowSaved { row: 1, .. }));
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::NothingToSave
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "1");
+    h.quit();
+}
+
+fn sample_color(index: u64) -> RowColor {
+    let result = spectro_device_sim::synthetic_result(&spectro_device_sim::demo_state(), index);
+    let spectrum = result.modes[0].spectrum.as_ref().unwrap();
+    let c = spectro_color::mean_spectra(
+        spectrum.start_nm(),
+        spectrum.step_nm(),
+        &[spectrum.reflectances()],
+    )
+    .unwrap()
+    .color;
+    RowColor {
+        l: c.lab[0],
+        a: c.lab[1],
+        b: c.lab[2],
+        c: c.lch[1],
+        h: c.lch[2],
+        xyz: c.xyz,
+        outside_srgb: c.gamut_clipped,
+    }
+}
+
+#[test]
+fn one_sample_still_waits_for_explicit_save() {
+    let h = Harness::new(1);
+    assert!(
+        std::process::Command::new("/usr/bin/sqlite3")
+            .arg(&h.path)
+            .arg("UPDATE collection SET samples_per_row=1")
+            .status()
+            .unwrap()
+            .success()
+    );
+    h.connect();
+    h.start_with(1);
+    h.press();
+    h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
+    assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
+    let EngineEvent::SampleAccepted {
+        row: 1,
+        index: 1,
+        color,
+        accepted: 1,
+        needed: 1,
+    } = h.next()
+    else {
+        panic!()
+    };
+    h.engine.trigger().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::SetWaiting
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
+    h.confirm(1);
+    let EngineEvent::RowSaved {
+        color: saved,
+        spread: None,
+        next_row: None,
+        ..
+    } = h.next()
+    else {
+        panic!()
+    };
+    assert_eq!(color, saved);
+    assert_completion(&h);
+    h.quit();
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn retake_and_duplicate_save_during_save_are_rejected_without_changing_set() {
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    for n in 1..=3 {
+        h.sample(1, n);
+    }
+    let mut hold = SaveHold::install(&h);
+    h.confirm(1);
+    hold.wait();
+    h.engine.retake_sample(1, 2).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::Saving
+        }
+    );
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::Saving
+        }
+    );
+    hold.release();
+    let EngineEvent::RowSaved {
+        row: 1,
+        color,
+        next_row: Some(2),
+        ..
+    } = h.next()
+    else {
+        panic!()
+    };
+    verify_color(&h, 1, 0, &color);
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "1");
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM sample"), "3");
+    assert_eq!(sql(&h.path, "SELECT guard_count FROM session"), "0");
+    h.quit();
 }

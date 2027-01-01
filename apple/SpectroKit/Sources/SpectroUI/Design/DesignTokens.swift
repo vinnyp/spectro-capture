@@ -67,6 +67,7 @@ public enum DesignTokens {
         "space-6": 24,
         "space-8": 32,
         "row": 28,
+        "chip-sample": 64,
         "chip-row": 20,
         "chip-recent": 40,
         "chip-detail": 120,

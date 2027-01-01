@@ -146,6 +146,7 @@ fn failure(e: &s::Error) -> (SaveCause, SaveOutcome) {
 pub enum DiscardReason {
     Sleep,
     Halted,
+    Ended,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedRow {
@@ -499,51 +500,112 @@ impl Loop {
             self.quit_progress();
         }
     }
+    pub(super) fn capture_rejection(&self) -> Option<Rejection> {
+        match &self.session {
+            _ if self.quitting => Some(Rejection::Quitting),
+            _ if self.saving.is_some() => Some(Rejection::Saving),
+            _ if self
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.state == State::Complete) =>
+            {
+                Some(Rejection::Complete)
+            }
+            None => Some(Rejection::NoSession),
+            Some(s) if s.halted => Some(Rejection::SessionHalted),
+            _ if self.scan.is_some() => Some(Rejection::ScanInFlight),
+            _ => None,
+        }
+    }
     pub(super) fn accept_sample(&mut self, row: i64, value: Measurement) {
         let capture = self.capture.as_mut().unwrap();
         match capture.sample(row, value, self.clock.utc_now()) {
-            Ok(full) => {
+            Ok((index, color)) => {
                 let accepted = capture.accepted();
                 let needed = capture.needed();
                 self.emit(EngineEvent::SampleAccepted {
                     row,
+                    index,
+                    color,
                     accepted,
                     needed,
                 });
-                if full {
-                    let capture = self.capture.as_ref().unwrap();
-                    match capture.reading(self.clock.utc_now()) {
-                        Ok(reading) => {
-                            let color = reading
-                                .derived
-                                .iter()
-                                .find(|d| d.scan_mode == capture.session.scan_mode)
-                                .and_then(|d| d.color.as_ref())
-                                .unwrap()
-                                .into();
-                            let spread = reading.spread.as_ref().map(|s| s.value);
-                            let elapsed = capture.elapsed_ms(self.clock.now());
-                            self.emit(EngineEvent::SavingRow { row });
-                            let ticket = self.submit(
-                                Job::Save {
-                                    reading: Box::new(reading),
-                                    elapsed,
-                                },
-                                Pending::Save { row, color, spread },
-                            );
-                            self.saving = Some(ticket);
-                        }
-                        Err(e) => {
-                            self.emit(EngineEvent::CaptureRefused { reason: e.into() });
-                            self.halt(HaltCause::InvalidMeasurement);
-                        }
-                    }
-                }
             }
             Err(e) => {
                 self.emit(EngineEvent::CaptureRefused { reason: e.into() });
                 self.halt(HaltCause::InvalidMeasurement);
             }
+        }
+    }
+    pub(super) fn save_row(&mut self, row: i64) {
+        let rejection = self.capture_rejection().or_else(|| {
+            self.capture
+                .as_ref()
+                .filter(|c| c.current == row && c.state == State::Review)
+                .is_none()
+                .then_some(Rejection::NothingToSave)
+        });
+        if let Some(reason) = rejection {
+            self.emit(EngineEvent::TriggerRejected { reason });
+            return;
+        }
+        let capture = self.capture.as_ref().unwrap();
+        match capture.reading(self.clock.utc_now()) {
+            Ok(reading) => {
+                let color = reading
+                    .derived
+                    .iter()
+                    .find(|d| d.scan_mode == capture.session.scan_mode)
+                    .and_then(|d| d.color.as_ref())
+                    .unwrap()
+                    .into();
+                let spread = reading.spread.as_ref().map(|s| s.value);
+                let elapsed = capture.elapsed_ms(self.clock.now());
+                self.capture.as_mut().unwrap().state = State::Saving;
+                self.emit(EngineEvent::SavingRow { row });
+                let ticket = self.submit(
+                    Job::Save {
+                        reading: Box::new(reading),
+                        elapsed,
+                    },
+                    Pending::Save { row, color, spread },
+                );
+                self.saving = Some(ticket);
+            }
+            Err(e) => {
+                self.emit(EngineEvent::CaptureRefused { reason: e.into() });
+                self.halt(HaltCause::InvalidMeasurement);
+            }
+        }
+    }
+    pub(super) fn retake_sample(&mut self, row: i64, index: u8) {
+        if let Some(reason) = self.capture_rejection() {
+            self.emit(EngineEvent::TriggerRejected { reason });
+            return;
+        }
+        let capture = self.capture.as_mut().unwrap();
+        if capture.current != row || !capture.retake(index) {
+            self.emit(EngineEvent::TriggerRejected {
+                reason: Rejection::NoSuchSample,
+            });
+            return;
+        }
+        let accepted = capture.accepted();
+        let needed = capture.needed();
+        self.emit(EngineEvent::SampleRetaken {
+            row,
+            index,
+            accepted,
+            needed,
+        });
+    }
+    pub(super) fn discard_samples(&mut self, reason: DiscardReason) {
+        if let Some(c) = &mut self.capture
+            && c.accepted() > 0
+        {
+            let row = c.current;
+            c.discard();
+            self.emit(EngineEvent::SamplesDiscarded { row, reason });
         }
     }
     pub(super) fn sleep(&mut self) {
@@ -577,6 +639,7 @@ impl Loop {
             return;
         }
         self.cancel_scan();
+        self.discard_samples(DiscardReason::Ended);
         if let Some(c) = &mut self.capture {
             let elapsed = c.elapsed_ms(self.clock.now());
             let id = c.session.id;

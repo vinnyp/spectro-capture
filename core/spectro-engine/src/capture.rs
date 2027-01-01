@@ -17,6 +17,7 @@ pub(crate) enum State {
     Starting,
     Waiting,
     Scanning,
+    Review,
     Saving,
     Complete,
     Halted,
@@ -57,7 +58,7 @@ pub struct Capture {
     pub current: i64,
     pub(crate) state: State,
     pub guard_count: i64,
-    samples: Vec<c::Sample>,
+    samples: Vec<Option<c::Sample>>,
     elapsed: Duration,
     since: Option<Duration>,
 }
@@ -75,11 +76,11 @@ impl Capture {
         let elapsed = u64::try_from(session.elapsed_ms).unwrap_or(0);
         Ok(Self {
             collection,
-            session,
             current,
             state: State::Waiting,
             guard_count: 0,
-            samples: vec![],
+            samples: vec![None; usize::from(session.samples_per_row)],
+            session,
             elapsed: Duration::from_millis(elapsed),
             since: Some(now),
         })
@@ -95,17 +96,17 @@ impl Capture {
         if let Some(s) = self.since.take() {
             self.elapsed += now.saturating_sub(s);
         }
-        self.samples.clear();
+        self.samples.fill(None);
         self.state = State::Halted;
     }
     pub fn discard(&mut self) {
-        self.samples.clear();
+        self.samples.fill(None);
         if self.state != State::Halted && self.state != State::Complete {
             self.state = State::Waiting;
         }
     }
     pub fn accepted(&self) -> u8 {
-        self.samples.len() as u8
+        self.samples.iter().flatten().count() as u8
     }
     pub fn needed(&self) -> u8 {
         self.session.samples_per_row
@@ -115,7 +116,7 @@ impl Capture {
         row: i64,
         value: d::Measurement,
         at: String,
-    ) -> Result<bool, CaptureError> {
+    ) -> Result<(u8, RowColor), CaptureError> {
         if row != self.current {
             return Err(CaptureError::NoPendingRow);
         }
@@ -151,7 +152,7 @@ impl Capture {
         values.sort_by(|a, b| a.scan_mode.cmp(&b.scan_mode));
         if values.is_empty()
             || !values.iter().any(|v| v.scan_mode == self.session.scan_mode)
-            || self.samples.first().is_some_and(|s| {
+            || self.samples.iter().flatten().next().is_some_and(|s| {
                 s.values
                     .iter()
                     .map(|v| &v.scan_mode)
@@ -160,29 +161,73 @@ impl Capture {
         {
             return Err(CaptureError::ModesDiffer);
         }
-        self.samples.push(c::Sample {
+        let value = values
+            .iter()
+            .find(|v| v.scan_mode == self.session.scan_mode)
+            .unwrap();
+        let color = if let Some(spectrum) = &value.spectrum {
+            spectro_color::mean_spectra(spectrum.start_nm, spectrum.step_nm, &[&spectrum.values])
+                .map_err(|_| CaptureError::InvalidColor)?
+                .color
+        } else {
+            spectro_color::derive_xyz(value.xyz.ok_or(CaptureError::InvalidColor)?)
+                .map_err(|_| CaptureError::InvalidColor)?
+        };
+        let color = RowColor {
+            l: color.lab[0],
+            a: color.lab[1],
+            b: color.lab[2],
+            c: color.lch[1],
+            h: color.lch[2],
+            xyz: color.xyz,
+            outside_srgb: color.gamut_clipped,
+        };
+        let index = self
+            .samples
+            .iter()
+            .position(Option::is_none)
+            .ok_or(CaptureError::InvalidColor)?;
+        self.samples[index] = Some(c::Sample {
             measured_at: at,
             values,
             raw_payload: None,
         });
-        let full = self.accepted() == self.needed();
-        self.state = if full { State::Saving } else { State::Waiting };
-        Ok(full)
+        self.state = if self.accepted() == self.needed() {
+            State::Review
+        } else {
+            State::Waiting
+        };
+        Ok((index as u8 + 1, color))
+    }
+    pub fn retake(&mut self, index: u8) -> bool {
+        if !matches!(self.state, State::Waiting | State::Review) {
+            return false;
+        }
+        let Some(place) = index
+            .checked_sub(1)
+            .and_then(|i| self.samples.get_mut(usize::from(i)))
+        else {
+            return false;
+        };
+        if place.take().is_none() {
+            return false;
+        }
+        self.state = State::Waiting;
+        true
     }
     pub fn reading(&self, recorded_at: String) -> Result<c::Reading, CaptureError> {
         if self.accepted() != self.needed() {
             return Err(CaptureError::InvalidColor);
         }
+        let samples = self.samples.iter().flatten().cloned().collect::<Vec<_>>();
         let mut values = vec![];
         let mut derived = vec![];
         let mut spread = None;
-        let spectral = self
-            .samples
+        let spectral = samples
             .iter()
             .flat_map(|s| &s.values)
             .all(|v| v.spectrum.is_some());
-        let nonspectral = self
-            .samples
+        let nonspectral = samples
             .iter()
             .flat_map(|s| &s.values)
             .all(|v| v.spectrum.is_none() && v.xyz.is_some());
@@ -190,11 +235,10 @@ impl Capture {
         if !spectral && !nonspectral {
             return Err(CaptureError::NonSpectralUnsupported);
         }
-        for (i, first) in self.samples[0].values.iter().enumerate() {
+        for (i, first) in samples[0].values.iter().enumerate() {
             let (col, mode_value, mode_spread) = if spectral {
                 let s = first.spectrum.as_ref().unwrap();
-                let spectra = self
-                    .samples
+                let spectra = samples
                     .iter()
                     .map(|v| v.values[i].spectrum.as_ref().unwrap())
                     .collect::<Vec<_>>();
@@ -225,20 +269,20 @@ impl Capture {
                 )
             } else {
                 let mut xyz = [0.; 3];
-                for sample in &self.samples {
+                for sample in &samples {
                     let v = &sample.values[i];
                     if v.illuminant.as_deref() != Some("D50") || v.observer.as_deref() != Some("2")
                     {
                         return Err(CaptureError::NonSpectralUnsupported);
                     }
                     for (a, b) in xyz.iter_mut().zip(v.xyz.unwrap()) {
-                        *a += b / self.samples.len() as f64;
+                        *a += b / samples.len() as f64;
                     }
                 }
                 let color =
                     spectro_color::derive_xyz(xyz).map_err(|_| CaptureError::InvalidColor)?;
                 let mut spread: f64 = 0.;
-                for sample in &self.samples {
+                for sample in &samples {
                     let sample_color = spectro_color::derive_xyz(sample.values[i].xyz.unwrap())
                         .map_err(|_| CaptureError::InvalidColor)?;
                     spread = spread.max(
@@ -258,7 +302,7 @@ impl Capture {
                     spread,
                 )
             };
-            if first.scan_mode == self.session.scan_mode && self.samples.len() > 1 {
+            if first.scan_mode == self.session.scan_mode && samples.len() > 1 {
                 spread = Some(c::Spread {
                     value: mode_spread,
                     statistic: "max_delta_e_2000_from_mean".into(),
@@ -289,14 +333,19 @@ impl Capture {
         Ok(c::Reading {
             item_id: self.current,
             session_id: Some(self.session.id),
-            measured_at: self.samples.last().unwrap().measured_at.clone(),
+            measured_at: samples
+                .iter()
+                .map(|s| &s.measured_at)
+                .max()
+                .unwrap()
+                .clone(),
             recorded_at,
             device: self.session.device.clone(),
             averaging_basis: Some(if spectral { "spectra" } else { "colors" }.into()),
             averaging_version: Some(1),
             spread,
             values,
-            samples: self.samples.clone(),
+            samples,
             derived,
         })
     }
@@ -306,7 +355,7 @@ impl Capture {
         remembered: Option<i64>,
         now: Duration,
     ) -> Result<Option<i64>, CaptureError> {
-        self.samples.clear();
+        self.samples.fill(None);
         self.collection
             .items
             .iter_mut()

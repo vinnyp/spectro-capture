@@ -22,6 +22,8 @@ import SystemSeams
     func startCapture(collection: Int64, facts: ShellFacts) throws {
         starts.append(facts); try call("start:\(collection)")
     }
+    func saveRow(row: Int64) throws { try call("save:\(row)") }
+    func retakeSample(row: Int64, index: UInt8) throws { try call("retake:\(row):\(index)") }
     func trigger() throws { try call("press") }
     func loadCollection(id: Int64) throws { try call("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws { try call("collection:\(name):\(rows.count)") }
@@ -219,22 +221,25 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     for count: UInt8 in 1...3 {
         h.model.press(); h.model.consume(.triggerAccepted(connection: 1, operation: UInt64(count)))
         #expect(h.model.state == .capturing(.scanning))
-        h.model.consume(.sampleAccepted(row: 1, accepted: count, needed: 3))
+        h.model.consume(.sampleAccepted(row: 1, index: count, color: color, accepted: count, needed: 3))
         #expect(h.model.rows[0].color == nil); #expect(h.model.rows[0].state == .pending)
         #expect(h.model.accepted == count)
     }
     h.model.consume(.savingRow(row: 1)); #expect(h.model.state == .capturing(.saving))
-    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted])
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .sampleAccepted])
     let original = h.model.rows[0]
     h.model.consume(.rowSaved(row: 1, color: color, spread: 0.2, nextRow: 2))
     #expect(h.model.rows[0] === original); #expect(original.color == color)
     #expect(original.state == .captured); #expect(original.spread == 0.2)
     #expect(h.model.rows[1].color == nil); #expect(h.model.currentRowID == 2)
+    #expect(h.model.samples.map { $0 != nil } == [false, false, false]); #expect(h.model.accepted == 0)
     #expect(h.model.state == .capturing(.waiting))
-    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .rowSaved])
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .sampleAccepted, .rowSaved])
     #expect(h.feedback.order == ["cue:sampleAccepted", "announce:Sample 1 of 3.", "cue:sampleAccepted",
-        "announce:Sample 2 of 3.", "cue:rowSaved", "announce:SYN-1 saved. Next, SYN-2."])
-    #expect(h.feedback.announcements.allSatisfy { !$0.interrupting && $0.text.count < 50 })
+        "announce:Sample 2 of 3.", "cue:sampleAccepted",
+        "announce:Sample 3 of 3. Check the samples, then save and continue.", "cue:rowSaved", "announce:SYN-1 saved. Next, SYN-2."])
+    #expect(h.feedback.announcements.allSatisfy { !$0.interrupting })
+    #expect(h.feedback.announcements.filter { $0.text != TemporaryCopy.samplesReady(3, 3) }.allSatisfy { $0.text.count < 50 })
 }
 
 @MainActor @Test func pressesDuringScanAndSaveAreForwardedForEveryRejection() throws {
@@ -495,9 +500,12 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         clock.advance(nanoseconds: 1_500_000_000)
         if accepted < 3 { try await eventually { model.accepted == accepted && model.state == .capturing(.waiting) } }
     }
+    try await eventually { model.state == .capturing(.review) }
+    #expect(model.rows[0].state == .pending)
+    model.primaryAction()
     try await eventually { model.state == .finished }
     #expect(model.rows[0].state == .captured); #expect(model.rows[0].color != nil)
-    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .rowSaved])
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .sampleAccepted, .rowSaved])
     var quit: Bool?; model.requestQuit { quit = $0 }; try await eventually { quit != nil }; #expect(quit == true)
     try stream.shutdown()
     // Reopening through a fresh engine proves that the confirmed color came from a saved row.
@@ -692,6 +700,8 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         clock.advance(nanoseconds: 1_500_000_000)
         if accepted < 3 { try await eventually { model.accepted == accepted } }
     }
+    try await eventually { model.state == .capturing(.review) }
+    model.saveAndContinue()
     try await eventually { model.state == .halted }
     #expect(model.notice?.id.hasPrefix("save.locked.") == true)
     #expect(model.notice?.headline.contains(TemporaryCopy.notSaved) == true)
@@ -708,4 +718,43 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     h.model.consume(.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved))
     h.model.consume(.halted(cause: .save))
     #expect(!h.model.waitingForAnswer)
+}
+
+@MainActor @Test func reviewRetakeAndPrimaryActionKeepSamplePlaces() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(h.model.samples.count == 3)
+    for n: UInt8 in 1...3 {
+        h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3))
+    }
+    #expect(h.model.state == .capturing(.review))
+    #expect(h.model.scanAvailable)
+    #expect(h.model.samples.allSatisfy { $0 != nil })
+    #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .sampleAccepted])
+    #expect(h.feedback.announcements.last?.text == "Sample 3 of 3. Check the samples, then save and continue.")
+    h.model.press(); #expect(h.engine.calls.last == "press")
+    h.model.primaryAction(); #expect(h.engine.calls.last == "save:1")
+    h.model.retake(2); #expect(h.engine.calls.last == "retake:1:2")
+    h.model.consume(.sampleRetaken(row: 1, index: 2, accepted: 2, needed: 3))
+    #expect(h.model.samples.map { $0 != nil } == [true, false, true])
+    #expect(h.model.state == .capturing(.waiting)); #expect(h.model.accepted == 2)
+    #expect(h.feedback.announcements.last?.text == "Sample 2 removed. Scan it again.")
+    h.model.primaryAction(); #expect(h.engine.calls.last == "press")
+    h.model.consume(.sampleAccepted(row: 1, index: 2, color: color, accepted: 3, needed: 3))
+    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep))
+    #expect(h.model.samples.map { $0 != nil } == [false, false, false])
+    #expect(h.model.accepted == 0)
+}
+
+@MainActor @Test func oneSampleReviewAndHaltsResetAllPlaces() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    for count: UInt8 in [1, 3] {
+        h.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: count))
+        #expect(h.model.samples.count == Int(count)); #expect(h.model.accepted == 0)
+        for index in 1...count { h.model.consume(.sampleAccepted(row: 1, index: index, color: color, accepted: index, needed: count)) }
+        #expect(h.model.state == .capturing(.review))
+        h.model.primaryAction(); #expect(h.engine.calls.last == "save:1")
+        h.model.consume(.halted(cause: .disconnected))
+        #expect(h.model.accepted == 0 && h.model.samples.allSatisfy { $0 == nil })
+        #expect(!h.model.scanAvailable)
+    }
 }

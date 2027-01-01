@@ -1,19 +1,22 @@
 import SwiftUI
 
 public struct SampleCounter: View {
-    public enum Activity: Sendable { case waiting, scanning, saving, failed }
-    public let total: Int
-    public let accepted: Int
+    public enum Activity: Sendable { case waiting, scanning, review, saving, failed }
+    public let filled: [Bool]
+    public var total: Int { filled.count }
+    public var accepted: Int { filled.filter { $0 }.count }
     public let activity: Activity
     @Environment(\.colorScheme) private var scheme
-    public init(total: Int, accepted: Int, activity: Activity = .waiting) {
-        precondition((1...5).contains(total) && (0...total).contains(accepted))
-        self.total = total; self.accepted = accepted; self.activity = activity
+    public init(filled: [Bool], activity: Activity = .waiting) {
+        precondition((1...5).contains(filled.count))
+        self.filled = filled; self.activity = activity
     }
+    private var next: Int { filled.firstIndex(of: false) ?? total }
+    private var label: String { "sample \(min(next + 1, total)) of \(total)" }
     private func outline(_ index: Int) -> String {
-        guard index == accepted else { return "control-line" }
+        guard index == next else { return "control-line" }
         switch activity {
-        case .waiting, .saving: return "control-line"
+        case .waiting, .review, .saving: return "control-line"
         case .scanning: return "leaf"
         case .failed: return "caution"
         }
@@ -22,25 +25,25 @@ public struct SampleCounter: View {
         HStack(spacing: DesignTokens.spacing["space-1"]!) {
             ForEach(0..<total, id: \.self) { index in
                 ZStack(alignment: .leading) {
-                    if index < accepted || (index == accepted && activity == .scanning) {
+                    if filled[index] || (index == next && activity == .scanning) {
                         Rectangle().fill(DesignTokens.color("leaf", scheme))
-                            .frame(width: index < accepted ? 38 : 19)
+                            .frame(width: filled[index] ? 38 : 19)
                     }
-                    if index >= accepted {
+                    if !filled[index] {
                         RoundedRectangle(cornerRadius: DesignTokens.radius["radius-step"]!)
                             .strokeBorder(DesignTokens.color(outline(index), scheme), lineWidth: 2)
                     }
-                    if index == accepted && activity == .failed {
+                    if index == next && activity == .failed {
                         Text("×").designText(.init(size: 14, line: 10, weight: 700)).foregroundStyle(DesignTokens.color("caution", scheme)).frame(maxWidth: .infinity)
                     }
                 }.frame(width: 38, height: 16).clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius["radius-step"]!))
             }
-            Text("sample \(min(accepted + 1, total)) of \(total)").designText("scan-count")
+            Text(label).designText("scan-count").fixedSize()
                 .foregroundStyle(DesignTokens.color("ink", scheme)).padding(.leading, 8)
         }.accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isStaticText)
-            .accessibilityLabel("sample \(min(accepted + 1, total)) of \(total)")
-            .accessibilityValue("\(accepted) accepted; \(activity == .scanning ? "Scanning" : activity == .saving ? "Saving" : activity == .failed ? "Last scan failed; samples kept" : "Waiting for the next scan")")
+            .accessibilityLabel(label)
+            .accessibilityValue(activity == .review ? "All samples taken" : "\(accepted) accepted; \(activity == .scanning ? "Scanning" : activity == .saving ? "Saving" : activity == .failed ? "Last scan failed; samples kept" : "Waiting for the next scan")")
             .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 }
@@ -88,12 +91,13 @@ public struct SwatchTagShape: Shape {
 public struct SwatchTag: View {
     public let code: String
     public let name: String
-    public let total: Int
-    public let accepted: Int
+    public let filled: [Bool]
+    public var total: Int { filled.count }
+    public var accepted: Int { filled.filter { $0 }.count }
     public let activity: SampleCounter.Activity
     @Environment(\.colorScheme) private var scheme
-    public init(code: String, name: String, total: Int, accepted: Int, activity: SampleCounter.Activity = .waiting) {
-        self.code = code; self.name = name; self.total = total; self.accepted = accepted; self.activity = activity
+    public init(code: String, name: String, filled: [Bool], activity: SampleCounter.Activity = .waiting) {
+        self.code = code; self.name = name; self.filled = filled; self.activity = activity
     }
     public var body: some View {
         HStack(spacing: 20) {
@@ -103,7 +107,7 @@ public struct SwatchTag: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(code).designText("scan-code").accessibilityIdentifier("current-code")
                 Text(name).designText("scan-name").padding(.top, DesignTokens.spacing["space-1"]!)
-                SampleCounter(total: total, accepted: accepted, activity: activity).accessibilityIdentifier("counter").padding(.top, DesignTokens.spacing["space-4"]!)
+                SampleCounter(filled: filled, activity: activity).accessibilityIdentifier("counter").padding(.top, DesignTokens.spacing["space-4"]!)
             }
             Spacer(minLength: 0)
         }.padding(EdgeInsets(top: 26, leading: 20, bottom: 24, trailing: 32)).foregroundStyle(DesignTokens.color("ink", scheme))

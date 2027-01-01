@@ -240,3 +240,17 @@ private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().d
     }
 }
 #endif
+
+@MainActor @Test func sampleCounterLeavesMiddlePlaceEmptyAndScansItsFirstHalf() throws {
+    for theme in [ColorScheme.light, .dark] {
+        let waiting = try raster(SampleCounter(filled: [true, false, true])
+            .frame(width: 400, height: 24, alignment: .leading).environment(\.colorScheme, theme), width: 400, height: 24)
+        let scanning = try raster(SampleCounter(filled: [true, false, true], activity: .scanning)
+            .frame(width: 400, height: 24, alignment: .leading).environment(\.colorScheme, theme), width: 400, height: 24)
+        func pixel(_ bytes: [UInt8], _ x: Int) -> [UInt8] { Array(bytes[(12 * 400 + x) * 4..<(12 * 400 + x) * 4 + 3]) }
+        #expect(pixel(waiting, 19) == pixel(waiting, 103))
+        #expect(pixel(waiting, 19) != pixel(waiting, 50))
+        #expect(pixel(scanning, 19) == pixel(scanning, 50))
+        #expect(pixel(scanning, 19) != pixel(scanning, 70))
+    }
+}

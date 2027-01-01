@@ -35,6 +35,9 @@ pub enum Initiator {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
     ScanInFlight,
+    SetWaiting,
+    NothingToSave,
+    NoSuchSample,
     Saving,
     Complete,
     Quitting,
@@ -98,6 +101,14 @@ pub enum EngineEvent {
     },
     SampleAccepted {
         row: i64,
+        index: u8,
+        color: RowColor,
+        accepted: u8,
+        needed: u8,
+    },
+    SampleRetaken {
+        row: i64,
+        index: u8,
         accepted: u8,
         needed: u8,
     },
@@ -216,6 +227,8 @@ enum Message {
     StoreHook(Box<dyn FnOnce(&mut spectro_store::Writer) + Send>),
     End,
     Trigger,
+    SaveRow(i64),
+    RetakeSample(i64, u8),
     Shutdown,
     Device(DeviceEvent),
     Takeover(ConnectionId),
@@ -356,6 +369,12 @@ impl Engine {
     }
     pub fn end_session(&self) -> Result<(), EngineError> {
         self.send(Message::End)
+    }
+    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
+        self.send(Message::SaveRow(row))
+    }
+    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
+        self.send(Message::RetakeSample(row, index))
     }
     pub fn trigger(&self) -> Result<(), EngineError> {
         self.send(Message::Trigger)
@@ -932,6 +951,7 @@ impl Loop {
                         continue;
                     }
                     self.cancel_scan();
+                    self.discard_samples(DiscardReason::Ended);
                     if let Some(c) = self.capture.as_mut() {
                         if c.state == State::Complete {
                             self.capture = None;
@@ -957,22 +977,15 @@ impl Loop {
                         self.emit(EngineEvent::SessionEnded);
                     }
                 }
+                Message::SaveRow(row) => self.save_row(row),
+                Message::RetakeSample(row, index) => self.retake_sample(row, index),
                 Message::Trigger => {
-                    let rejected = match &self.session {
-                        _ if self.quitting => Some(Rejection::Quitting),
-                        _ if self.saving.is_some() => Some(Rejection::Saving),
-                        _ if self
-                            .capture
+                    let rejected = self.capture_rejection().or_else(|| {
+                        self.capture
                             .as_ref()
-                            .is_some_and(|c| c.state == State::Complete) =>
-                        {
-                            Some(Rejection::Complete)
-                        }
-                        None => Some(Rejection::NoSession),
-                        Some(s) if s.halted => Some(Rejection::SessionHalted),
-                        _ if self.scan.is_some() => Some(Rejection::ScanInFlight),
-                        _ => None,
-                    };
+                            .filter(|c| c.state == State::Review)
+                            .map(|_| Rejection::SetWaiting)
+                    });
                     if let Some(reason) = rejected {
                         self.emit(EngineEvent::TriggerRejected { reason });
                         continue;

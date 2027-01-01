@@ -146,19 +146,19 @@ public struct CaptureRootView: View {
                 }.accessibilityElement(children: .contain).accessibilityLabel(message.headline).accessibilityIdentifier("finished")
             } else if model.scanAvailable, let row = model.currentRow {
                 HStack(alignment: .bottom, spacing: 24) {
-                    SwatchTag(code: row.code, name: row.name ?? "", total: Int(model.needed),
-                              accepted: Int(model.accepted), activity: model.state == .capturing(.scanning) ? .scanning : model.state == .capturing(.saving) ? .saving : .waiting)
+                    SwatchTag(code: row.code, name: row.name ?? "", filled: model.samples.map { $0 != nil },
+                              activity: model.state == .capturing(.scanning) ? .scanning : model.state == .capturing(.saving) ? .saving : model.state == .capturing(.review) ? .review : .waiting)
                         .frame(maxWidth: .infinity)
                     VStack(alignment: .trailing, spacing: 12) {
-                        Button(Copy.scan, action: scan)
+                        Button(model.state == .capturing(.review) ? Copy.saveAndContinue : Copy.scan, action: scan)
                             .buttonStyle(DesignButtonStyle(.primary, large: true))
-                            // Return presses Scan, so the ring goes here. Around the whole area it looks like a border.
+                            // Return invokes this action, so its focus ring goes here.
                             .designFocusRing(captureFocused)
-                            .accessibilityIdentifier("scan")
+                            .accessibilityIdentifier(model.state == .capturing(.review) ? "save" : "scan")
                         Text(position).accessibilityIdentifier("position")
                         CaptureTallies(rows: model.rows, captured: model.captured)
                             .foregroundStyle(DesignTokens.color("ink-2", scheme))
-                    }.frame(minWidth: 130)
+                    }.frame(width: 200, alignment: .trailing)
                 }
             } else if model.state == .quitting {
                 Text(model.quitWaitsForSave ? TemporaryCopy.quitWaiting : TemporaryCopy.quitting).designText("title")
@@ -173,10 +173,18 @@ public struct CaptureRootView: View {
                     }.foregroundStyle(DesignTokens.color("ink-2", scheme))
                 }
             }
+            if model.scanAvailable {
+                SampleStrip(samples: model.samples, simulated: model.demoInUse,
+                    display: displayOverride.map { $0() } ?? display?.gamut,
+                    disabled: model.state == .capturing(.scanning) || model.state == .capturing(.saving)) { place in
+                        model.retake(place); captureFocused = true
+                    }
+            }
             if model.demoInUse { SimulatedIndicator().accessibilityIdentifier("simulated") }
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 260, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         // Behind the controls, not around them, so a focused control keeps its own key presses.
         .background { captureFocus }
         .background(DesignTokens.color(model.state == .halted || model.state == .fatal ? "caution-wash" : "sage", scheme))
@@ -218,7 +226,7 @@ public struct CaptureRootView: View {
         return "row \(index) of \(model.rows.count)"
     }
 
-    private func scan() { model.press(); captureFocused = true }
+    private func scan() { model.primaryAction(); captureFocused = true }
 
     /// The capture area can take the keyboard only once it has been drawn as focusable. macOS 15 drops a
     /// request made in the same update, and Return then does nothing, so the request waits a turn.

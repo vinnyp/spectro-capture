@@ -90,6 +90,9 @@ public enum Copy {
     // Capture §12; Device R6.1 (these labels live in the PRDs).
     public static let start = "Start capture session"
     public static let scan = "Scan"
+    public static let saveAndContinue = "Save and continue"
+    public static let retake = "Re-take"
+    public static func retakeSample(_ place: Int) -> String { "Re-take sample \(place)" }
     public static let demoName = "Demo Device (simulated — no instrument)"
     public static let demoHelper = "For trying the app and for contributors. Readings are generated, not measured."
     public static let resume = "Resume capture"

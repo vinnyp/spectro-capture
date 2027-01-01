@@ -9,6 +9,8 @@ import SystemSeams
     func connect(device: String, initiator: Initiator) throws
     func disconnect() throws
     func startCapture(collection: Int64, facts: ShellFacts) throws
+    func saveRow(row: Int64) throws
+    func retakeSample(row: Int64, index: UInt8) throws
     func trigger() throws
     func loadCollection(id: Int64) throws
     func createCollection(name: String, rows: [NewItem]) throws
@@ -28,6 +30,7 @@ extension CaptureEngine: CaptureEngineCalling {}
     public private(set) var rows: [CaptureRow] = []
     public private(set) var resumeAvailable = false
     public private(set) var currentRowID: Int64?
+    public private(set) var samples: [RowColor?] = [nil]
     public private(set) var accepted: UInt8 = 0
     public private(set) var needed: UInt8 = 1
     public private(set) var preflight: PreflightReport?
@@ -207,6 +210,18 @@ extension CaptureEngine: CaptureEngineCalling {}
         guard scanAvailable else { return }
         invoke { try engine.trigger() }
     }
+    public func saveAndContinue() {
+        guard scanAvailable, let row = currentRowID else { return }
+        invoke { try engine.saveRow(row: row) }
+    }
+    public func retake(_ place: Int) {
+        guard scanAvailable, let row = currentRowID, let index = UInt8(exactly: place) else { return }
+        invoke { try engine.retakeSample(row: row, index: index) }
+    }
+    public func primaryAction() {
+        if state == .capturing(.review) { saveAndContinue() } else { press() }
+    }
+    private func resetSamples() { accepted = 0; samples = Array(repeating: nil, count: Int(needed)) }
     public func loadCollection(_ id: Int64) {
         guard canChooseCollection else { return }
         waitingForAnswer = true
@@ -252,7 +267,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             path = URL(fileURLWithPath: file); collections = summaries
             defaults.set(file, forKey: Self.rememberedPathKey)
             collection = nil; rows = []; rowByID = [:]; currentRowID = nil
-            resumeAvailable = false; captured = 0; accepted = 0
+            resumeAvailable = false; captured = 0; resetSamples()
             createdFolder = nil; creating = false; preflight = nil; waitingForAnswer = false
             if state != .quitting {
                 state = .ready; notice = nil
@@ -288,7 +303,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             waitingForAnswer = false
             collection = value; rows = loaded.map(CaptureRow.init)
             rowByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-            resumeAvailable = resume; needed = value.samplesPerRow
+            resumeAvailable = resume; needed = value.samplesPerRow; resetSamples()
             currentRowID = value.rememberedItemId
             captured = Int64(loaded.filter { $0.state == .captured }.count)
             // One made since the file was opened isn't in the list the file gave.
@@ -317,7 +332,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             } else if state == .blocked { state = .ready; notice = nil }
         case let .captureStarted(_, _, _, row, count):
             waitingForAnswer = false
-            currentRowID = row; needed = count; accepted = 0
+            currentRowID = row; needed = count; resetSamples()
             if state != .quitting { state = .capturing(.waiting); notice = nil }
             haltNotice = nil; resumeAvailable = false
         case let .captureRefused(reason):
@@ -328,15 +343,21 @@ extension CaptureEngine: CaptureEngineCalling {}
             if scanAvailable { state = .capturing(.scanning) }
         case .triggerRejected:
             cues.play(.pressRejected); announce(TemporaryCopy.rejected)
-        case let .sampleAccepted(_, count, total):
+        case let .sampleAccepted(row, index, color, count, total):
+            guard row == currentRowID, index > 0, Int(index) <= samples.count else { break }
+            samples[Int(index) - 1] = color
             accepted = count; needed = total
-            if count < total {
-                cues.play(.sampleAccepted); announce(TemporaryCopy.sample(count, total))
-                if scanAvailable { state = .capturing(.waiting) }
-            }
+            cues.play(.sampleAccepted)
+            announce(count == total ? TemporaryCopy.samplesReady(count, total) : TemporaryCopy.sample(count, total))
+            if scanAvailable { state = .capturing(count == total ? .review : .waiting) }
+        case let .sampleRetaken(row, index, count, total):
+            guard row == currentRowID, index > 0, Int(index) <= samples.count else { break }
+            samples[Int(index) - 1] = nil
+            accepted = count; needed = total
+            announce(TemporaryCopy.sampleRemoved(index))
+            if scanAvailable { state = .capturing(.waiting) }
         case .samplesDiscarded:
-            // The scan it belonged to is over too, and nothing else will say so.
-            accepted = 0
+            resetSamples()
             if scanAvailable { state = .capturing(.waiting) }
         case .savingRow:
             if scanAvailable { state = .capturing(.saving) }
@@ -350,10 +371,11 @@ extension CaptureEngine: CaptureEngineCalling {}
             announce(TemporaryCopy.saved(row?.code ?? String(id),
                 next: scanAvailable ? next.flatMap { rowByID[$0]?.code } : nil))
             if scanAvailable {
-                currentRowID = next; accepted = 0
+                currentRowID = next; resetSamples()
                 state = .capturing(.waiting)
             }
         case let .saveRefused(_, cause, outcome):
+            resetSamples()
             let failure = message("save.\(cause).\(outcome)", TemporaryCopy.save(cause, outcome: outcome))
             haltNotice = failure; notice = failure
             if state != .quitting { state = .halted }
@@ -363,6 +385,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             waitingForAnswer = false
             if state != .quitting { state = .halted }
         case let .halted(cause):
+            resetSamples()
             waitingForAnswer = false
             let text: String
             switch cause {

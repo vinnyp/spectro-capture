@@ -30,6 +30,10 @@ public enum TemporaryCopy {
     public static let notSaved = "The last reading was not saved."
     public static let unknown = "SpectroCapture cannot tell whether the last reading was saved."
     public static let inTheMovedFile = "The last reading was saved in the moved file."
+    public static func samplesReady(_ accepted: UInt8, _ needed: UInt8) -> String {
+        "Sample \(accepted) of \(needed). Check the samples, then save and continue."
+    }
+    public static func sampleRemoved(_ place: UInt8) -> String { "Sample \(place) removed. Scan it again." }
     public static func sample(_ accepted: UInt8, _ needed: UInt8) -> String { "Sample \(accepted) of \(needed)." }
     public static func saved(_ code: String, next: String?) -> String {
         next.map { "\(code) saved. Next, \($0)." } ?? "\(code) saved."

@@ -36,7 +36,7 @@ public struct PreviewGallery: View {
                 }
             }
             HStack(alignment: .center, spacing: 32) {
-                SwatchTag(code: "B-014", name: "Harbor Slate", total: 3, accepted: 1).frame(width: 640)
+                SwatchTag(code: "B-014", name: "Harbor Slate", filled: [true, false, false]).frame(width: 640)
                 Spacer(minLength: 0)
                 Button("Scan") {}.buttonStyle(DesignButtonStyle(.primary, large: true))
             }.padding(32).background(DesignTokens.color("sage", scheme))
@@ -60,10 +60,10 @@ public struct PreviewGallery: View {
             }
             surface {
                 VStack(alignment: .leading, spacing: 16) {
-                    SampleCounter(total: 3, accepted: 1)
-                    SampleCounter(total: 3, accepted: 1, activity: .scanning)
-                    SampleCounter(total: 3, accepted: 1, activity: .failed)
-                    SampleCounter(total: 5, accepted: 5)
+                    SampleCounter(filled: [true, false, false])
+                    SampleCounter(filled: [true, false, false], activity: .scanning)
+                    SampleCounter(filled: [true, false, false], activity: .failed)
+                    SampleCounter(filled: [true, true, true, true, true])
                 }
             }
             surface { SimulatedIndicator() }

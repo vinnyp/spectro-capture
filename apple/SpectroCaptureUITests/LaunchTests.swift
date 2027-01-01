@@ -125,7 +125,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(element(app, "simulated").waitForExistence(timeout: 20))
     }
 
-    @MainActor private func scanRow(_ app: XCUIApplication, code: String, next: String?, keyboard: Bool) {
+    @MainActor private func scanRow(_ app: XCUIApplication, code: String, next: String?, keyboard: Bool, retake: Bool = false) {
         expectValue(element(app, "current-code"), code)
         for sample in 1...3 {
             expectCounter(app, "sample \(sample) of 3")
@@ -141,6 +141,16 @@ final class LaunchTests: XCTestCase {
                 }
             } else { element(app, "scan").click() }
         }
+        waitEnabled(element(app, "save"))
+        expectValue(element(app, "current-code"), code)
+        if retake {
+            element(app, "retake.2").click()
+            expectCounter(app, "sample 2 of 3")
+            app.typeKey(.return, modifierFlags: [])
+            waitEnabled(element(app, "save"))
+        }
+        if keyboard { app.typeKey(.return, modifierFlags: []) }
+        else { element(app, "save").click() }
         if let next { expectValue(element(app, "current-code"), next) }
         else { XCTAssertTrue(element(app, "finished").waitForExistence(timeout: 20)) }
     }
@@ -156,7 +166,7 @@ final class LaunchTests: XCTestCase {
         element(app, "start").click()
         XCTAssertTrue(element(app, "current-code").waitForExistence(timeout: 20))
         try audit(app, "capturing")
-        scanRow(app, code: "SC-001", next: "SC-002", keyboard: true)
+        scanRow(app, code: "SC-001", next: "SC-002", keyboard: true, retake: true)
         scanRow(app, code: "SC-002", next: "SC-003", keyboard: false)
         element(app, "scan").click()
         expectCounter(app, "sample 2 of 3")

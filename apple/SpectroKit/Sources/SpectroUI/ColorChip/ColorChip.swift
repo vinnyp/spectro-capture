@@ -18,20 +18,20 @@ public struct LabD50: Sendable, Equatable {
 }
 
 public struct ColorChip: View {
-    /// The three approved chip sizes, each with its own mat.
     public enum Size: Sendable {
-        case detail, recent, row
+        case detail, recent, row, sample
         var dimensions: CGSize {
             switch self {
             case .detail: CGSize(width: DesignTokens.spacing["chip-detail"]!, height: DesignTokens.spacing["chip-detail"]!)
             case .recent: CGSize(width: DesignTokens.spacing["chip-recent"]!, height: DesignTokens.spacing["chip-recent"]!)
+            case .sample: CGSize(width: 40, height: DesignTokens.spacing["chip-sample"]!)
             case .row: CGSize(width: 40, height: DesignTokens.spacing["chip-row"]!)
             }
         }
         var mat: CGFloat {
             switch self {
             case .detail: DesignTokens.spacing["space-2"]!
-            case .recent: DesignTokens.spacing["space-1"]!
+            case .recent, .sample: DesignTokens.spacing["space-1"]!
             case .row: 2
             }
         }
@@ -53,7 +53,9 @@ public struct ColorChip: View {
             if let value {
                 // A filled shape, not a Canvas: in a window its layer keeps colors outside sRGB.
                 shape.fill(Color(cgColor: value.cgColor))
-                    .frame(width: size.dimensions.width, height: size.dimensions.height)
+                    .frame(minWidth: size == .sample ? 40 : size.dimensions.width,
+                           maxWidth: size == .sample ? 120 : size.dimensions.width)
+                    .frame(height: size.dimensions.height)
                     .padding(size.mat)
                     .background(DesignTokens.color("surround", scheme), in: shape)
                     .accessibilityElement(children: .ignore)
@@ -61,13 +63,15 @@ public struct ColorChip: View {
             } else {
                 shape.strokeBorder(DesignTokens.color("control-line", scheme), lineWidth: 1)
                     .overlay { Rectangle().fill(DesignTokens.color("control-line", scheme)).frame(width: 12, height: 2) }
-                    .frame(width: size.dimensions.width, height: size.dimensions.height)
+                    .frame(minWidth: size == .sample ? 40 : size.dimensions.width,
+                           maxWidth: size == .sample ? 120 : size.dimensions.width)
+                    .frame(height: size.dimensions.height)
                     .padding(size.mat)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(SpecimenMark.no_value.voiceOverName)
             }
             ForEach(SpecimenMark.allCases.filter { marks.contains($0) }, id: \.self) { mark in
-                if size == .row { MarkIcon(mark) } else { MarkLabel(mark) }
+                if size == .row || size == .sample { MarkIcon(mark) } else { MarkLabel(mark) }
             }
         }.transaction { $0.animation = nil; $0.disablesAnimations = true }
     }

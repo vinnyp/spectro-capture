@@ -348,6 +348,9 @@ pub enum Initiator {
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum Rejection {
     ScanInFlight,
+    SetWaiting,
+    NothingToSave,
+    NoSuchSample,
     Saving,
     Complete,
     Quitting,
@@ -366,6 +369,9 @@ impl From<e::Rejection> for Rejection {
     fn from(v: e::Rejection) -> Self {
         match v {
             e::Rejection::ScanInFlight => Self::ScanInFlight,
+            e::Rejection::SetWaiting => Self::SetWaiting,
+            e::Rejection::NothingToSave => Self::NothingToSave,
+            e::Rejection::NoSuchSample => Self::NoSuchSample,
             e::Rejection::Saving => Self::Saving,
             e::Rejection::Complete => Self::Complete,
             e::Rejection::Quitting => Self::Quitting,
@@ -437,6 +443,14 @@ pub enum EngineEvent {
     },
     SampleAccepted {
         row: i64,
+        index: u8,
+        color: RowColor,
+        accepted: u8,
+        needed: u8,
+    },
+    SampleRetaken {
+        row: i64,
+        index: u8,
         accepted: u8,
         needed: u8,
     },
@@ -562,10 +576,25 @@ impl From<e::EngineEvent> for EngineEvent {
             },
             e::EngineEvent::SampleAccepted {
                 row,
+                index,
+                color,
                 accepted,
                 needed,
             } => Self::SampleAccepted {
                 row,
+                index,
+                color: color.into(),
+                accepted,
+                needed,
+            },
+            e::EngineEvent::SampleRetaken {
+                row,
+                index,
+                accepted,
+                needed,
+            } => Self::SampleRetaken {
+                row,
+                index,
                 accepted,
                 needed,
             },
@@ -796,6 +825,12 @@ impl CaptureEngine {
     }
     pub fn end_session(&self) -> Result<(), EngineError> {
         self.engine.end_session().map_err(Into::into)
+    }
+    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
+        self.engine.save_row(row).map_err(Into::into)
+    }
+    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
+        self.engine.retake_sample(row, index).map_err(Into::into)
     }
     pub fn trigger(&self) -> Result<(), EngineError> {
         self.engine.trigger().map_err(Into::into)

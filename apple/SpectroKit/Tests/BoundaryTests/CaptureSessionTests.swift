@@ -48,9 +48,11 @@ final class CaptureSessionTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(clock.scheduledTasks(), scheduled + 2)
             clock.advance(nanoseconds: 1_500_000_000)
             guard case .measurement = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
-            guard case let .sampleAccepted(savedRow, count, total) = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
+            guard case let .sampleAccepted(savedRow, index, sampleColor, count, total) = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
+            XCTAssertEqual(index, UInt8(accepted)); XCTAssertTrue(sampleColor.l.isFinite)
             XCTAssertEqual(savedRow, row); XCTAssertEqual(count, UInt8(accepted)); XCTAssertEqual(total, 3)
         }
+        try engine.saveRow(row: row)
         guard case .savingRow(row: row) = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
         guard case let .rowSaved(savedRow, color, spread, next) = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
         XCTAssertEqual(savedRow, row); XCTAssertNil(next); XCTAssertGreaterThan(spread!, 0)
