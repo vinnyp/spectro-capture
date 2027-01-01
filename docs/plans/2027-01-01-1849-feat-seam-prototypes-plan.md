@@ -409,7 +409,7 @@ The run order is A then B, B then A, A then B. Each run takes 22 measurements, w
 | Secret scan | the `gitleaks` pre-commit hook and workflow | every commit |
 | Table timing | the `table-measurement` workflow, and the harness on the M5 Max | U8 |
 
-Two independent reviews run before the owner's runs: code (U1 to U7), and tests. A fault found later in either version voids the finished runs, because both versions must be final before the first one.
+Two independent reviews run before the owner's runs: code (U1 to U7), and tests. By the owner's request, the code review also covers two things already on `main`: the code in PR #33, which merged unreviewed, and the final state of PR #32's scanning and saving code. The whole PR, including U8 and U9's removals, passes the peer-review gate on its final diff before the merge. A fault found later in either version voids the finished runs, because both versions must be final before the first one.
 
 ## Definition of Done
 
