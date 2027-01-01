@@ -258,6 +258,8 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
         #expect(h.engine.calls.filter { $0 == "press" }.count == before + 5)
     }
     #expect(h.feedback.cues == Array(repeating: .pressRejected, count: 10))
+    #expect(h.feedback.announcements.suffix(10).map(\.text) ==
+        Array(repeating: "Wait for this scan to finish.", count: 5) + Array(repeating: "Wait for this swatch to save.", count: 5))
     h.model.consume(.halted(cause: .disconnected))
     let before = h.engine.calls.count; h.model.press(); #expect(h.engine.calls.count == before)
     #expect(h.model.shortcuts.isEmpty)
@@ -304,7 +306,10 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
     #expect(h.model.state == .finished); #expect(!h.model.scanAvailable)
     #expect(h.model.captured == 10); #expect(h.model.chainCaptured == 2)
     #expect(h.model.finishedNotice?.headline.contains("10 swatches") == true)
-    #expect(h.model.finishedNotice?.body == "That's 2 an hour. Everything else is in your collection.")
+    #expect(h.model.finishedNotice?.body == "That's 2 an hour.")
+    #expect(Copy.completionBody(chainCaptured: 2, elapsedMs: 3_600_000, setAside: 3) == "That's 2 an hour. 3 swatches are set aside for good — still there, still marked, and you can scan any of them again whenever you like. Everything else is in your collection.")
+    #expect(Copy.completionBody(chainCaptured: 0, elapsedMs: 0, setAside: 0) == "")
+    #expect(Copy.completionBody(chainCaptured: 2, elapsedMs: 3_600_000, setAside: 1).contains("1 swatch is set aside for good"))
     let before = h.engine.calls.count; h.model.press(); #expect(h.engine.calls.count == before)
 }
 
