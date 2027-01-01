@@ -12,7 +12,15 @@ public enum TemporaryCopy {
     public static let mutedAudio = "Sound output is muted. Turn up the volume to hear capture cues."
     public static let batteryLow = "The device's battery is getting low."
     public static let storageLow = "Disk space is getting low on the drive holding your collection."
-    public static let rejected = "Wait for this scan to finish."
+    public static func rejected(_ reason: Rejection) -> String {
+        switch reason {
+        case .scanInFlight: "Wait for this scan to finish."
+        case .saving: "Wait for this swatch to save."
+        case .setWaiting: "Check the samples, then save and continue."
+        case .nothingToSave: "Take every sample before saving."
+        default: "That can't be done right now."
+        }
+    }
     public static let stopped = "Capture paused."
     // Names VoiceOver reads for areas that have no visible title.
     public static let captureArea = "Current swatch"

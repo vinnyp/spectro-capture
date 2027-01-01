@@ -126,7 +126,8 @@ extension CaptureEngine: CaptureEngineCalling {}
         guard state == .finished else { return nil }
         let elapsed = Duration.milliseconds(elapsedMs).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
         let headline = Copy.fill(Copy.captureE24.headline, ["captured": String(captured), "elapsed": elapsed])
-        let body = Copy.completionBody(chainCaptured: chainCaptured, elapsedMs: elapsedMs)
+        let body = Copy.completionBody(chainCaptured: chainCaptured, elapsedMs: elapsedMs,
+            setAside: rows.filter { $0.state == .setAside }.count)
         return CaptureNotice(id: "Capture.E24", headline: headline, body: body, actions: [Copy.done])
     }
     /// What the open file has to offer when there is nothing left to scan in it.
@@ -348,8 +349,8 @@ extension CaptureEngine: CaptureEngineCalling {}
             else if reason != .preflightBlocked { notice = message("capture.\(reason)", TemporaryCopy.capture(reason)) }
         case .triggerAccepted:
             if scanAvailable { state = .capturing(.scanning) }
-        case .triggerRejected:
-            cues.play(.pressRejected); announce(TemporaryCopy.rejected)
+        case let .triggerRejected(reason):
+            cues.play(.pressRejected); announce(TemporaryCopy.rejected(reason))
         case let .sampleAccepted(row, index, color, count, total):
             guard row == currentRowID, index > 0, Int(index) <= samples.count else { break }
             samples[Int(index) - 1] = color

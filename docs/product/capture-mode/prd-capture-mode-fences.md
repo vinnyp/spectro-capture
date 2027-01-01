@@ -735,7 +735,7 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 ### F81 — The operator sees every sample, can re-take any of them, and accepts the set (2026-12-31)
 
-**Authority:** owner decision, 2026-12-31, after using the first working build: "when the swatch is being scanned, I should be able to see a preview of each sample. i.e. if there are 3 samples, I should see all 3 of those samples and have the ability to re-take a sample if its incorrect." Asked what happens after the last sample, the owner chose "Wait for me to confirm" over saving and moving on with the finished samples left on screen. The question said what it costs: one more press per swatch, and an unconfirmed set is lost on quit. Peer review pending.
+**Authority:** owner decision, 2026-12-31, after using the first working build: "when the swatch is being scanned, I should be able to see a preview of each sample. i.e. if there are 3 samples, I should see all 3 of those samples and have the ability to re-take a sample if its incorrect." Asked what happens after the last sample, the owner chose "Wait for me to confirm" over saving and moving on with the finished samples left on screen. The question said what it costs: one more press per swatch, and an unconfirmed set is lost on quit. Peer review closed 2026-12-31 ([log](../../agent-reviews/2026-12-31-sample-preview-peer-review.md)).
 
 **Decision:** (1) The capture surface shows each sample of the current set in its own colour. (2) "Re-take sample" takes any one sample of the set, not only the last. (3) A complete set is saved, and the queue advances, only when the operator chooses "Save and continue". Until then it is a partial set, so quit, sleep, a halt, "Pause" and ending the session drop it.
 
@@ -746,6 +746,24 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 **Not decided:** whether the instrument's own button, if the app can receive it (OQ 2), also accepts a set. Until then a press of it is rejected like any other trigger press.
 
 **Carried by:** R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, M1, M11, OQ 25, Row transitions, Surfaces, R11.15a, §12's Labels paragraph, UJ3-a, UJ3-c, UJ3-e, UJ3.2-a, UJ3.2-d–g.
+
+### F82 — The finish message drops its last sentence when nothing is set aside (2026-12-31)
+
+**Authority:** owner decision, 2026-12-31 ("drop that sentence from the finish message", to: should "Everything else is in your collection" go when nothing was set aside). Peer review closed 2026-12-31 ([log](../../agent-reviews/2026-12-31-sample-preview-peer-review.md)).
+
+**Decision:** E24's "Everything else is in your collection" shows only with the set-aside sentence before it. With nothing set aside there is no "else", and the message ends at the rate.
+
+**Carried by:** E24.
+
+### F83 — What the review of F81 settled (2026-12-31)
+
+**Authority:** editorial consequences of F81, found by two peer reviews ([log](../../agent-reviews/2026-12-31-sample-preview-peer-review.md)). Each follows a rule the owner had already set; the owner may change any of them.
+
+**Decision:** (1) "Accept the average" is the acceptance of a disagreeing set, so no second action follows it. (2) "Skip" and "Flag" on a complete set not yet accepted keep its samples, as they already do mid-set. (3) Re-taking a sample is not a discard: no discard cue and no discard record. It also works on a disagreeing set. (4) Nothing changes an accepted set while its save is outstanding. (5) Copy no longer says a scanned swatch is saved before it is: Device E23–E26 and E30, Capture E23 and E42. E18 no longer says every reading is kept, because taking one again drops it.
+
+**Left open:** whether a press of the trigger's key just after the last sample should be rejected, so a double press cannot save a set unseen. Both reviewers recommend it. The owner had been asked whether Return saved too soon and reported no problem after trying the build, so the behaviour stands. Which key re-takes which sample is settled with the seam prototypes' shortcuts.
+
+**Carried by:** R4.3, R4.4, R4.10, R4.13, R4.19, R4.21, R4.27, R4.28, R5.5, R5.8, R7.5, R8.1d, R11.5, R11.15d, M1, M11, E18, E23, E42, UJ1-c3, UJ3-a, UJ3-c, UJ3-e, UJ3.2-d–l; Device R5.2, R5.10, R5.15, R5.16, E23–E26, E30, UJ5-a, UJ5-a-silence, UJ5-a-battery, UJ5-h; Collection Mode UJ9.5-d.
 
 ## Fence → row map
 
@@ -780,6 +798,8 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F79** the on-screen trigger's label — R4.1, §12's Labels paragraph, Traceability.
 - **F80** a press while a row is saving — R4.3.
 - **F81** sample preview, re-take any, accept the set — R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, R11.15a, M1, M11, OQ 25, Row transitions, Surfaces, §12's Labels paragraph, Traceability.
+- **F82** the finish message with nothing set aside — E24.
+- **F83** the review of F81 — see its Carried by line.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings

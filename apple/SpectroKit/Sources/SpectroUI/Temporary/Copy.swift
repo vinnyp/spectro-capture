@@ -50,7 +50,7 @@ public enum Copy {
     // capture-mode E24
     public static let captureE24 = Entry(
         headline: "That's the lot — ⟨captured⟩ swatches in ⟨elapsed⟩",
-        body: "That's ⟨rate⟩ an hour. ⟨deferred⟩ swatches are set aside for good — still there, still marked, and you can scan any of them again whenever you like. Everything else is in your collection. *(Not copy: the headline’s ⟨captured⟩ deliberately counts the collection’s captured rows; ⟨elapsed⟩ is the chain’s time, and ⟨rate⟩ divides only that chain’s captured rows by that time (R7.15/F66/F69), not the headline count. Placement follows F20/OQ 8.)*",
+        body: "That's ⟨rate⟩ an hour. ⟨deferred⟩ swatches are set aside for good — still there, still marked, and you can scan any of them again whenever you like. Everything else is in your collection. *(Not copy: everything after the first sentence shows only when at least one swatch is set aside (F82); the headline’s ⟨captured⟩ deliberately counts the collection’s captured rows; ⟨elapsed⟩ is the chain’s time, and ⟨rate⟩ divides only that chain’s captured rows by that time (R7.15/F66/F69), not the headline count. Placement follows F20/OQ 8.)*",
         actions: "Done")
     // capture-mode E25
     public static let captureE25 = Entry(
@@ -146,9 +146,16 @@ public enum Copy {
         return body
     }
     // Capture E24; collection count and chain rate deliberately differ.
-    public static func completionBody(chainCaptured: Int64, elapsedMs: Int64) -> String {
+    public static func completionBody(chainCaptured: Int64, elapsedMs: Int64, setAside: Int) -> String {
         let rate = elapsedMs > 0 ? Int64((Double(chainCaptured) * 3_600_000 / Double(elapsedMs)).rounded()) : 0
-        return (rate > 0 ? "That's \(rate) an hour. " : "") + "Everything else is in your collection."
+        var sentences = rate > 0 ? ["That's \(rate) an hour."] : []
+        if setAside > 0 {
+            sentences.append((setAside == 1
+                ? "1 swatch is set aside for good — still there, still marked, and you can scan it again whenever you like."
+                : "\(setAside) swatches are set aside for good — still there, still marked, and you can scan any of them again whenever you like.")
+                + " Everything else is in your collection.")
+        }
+        return sentences.joined(separator: " ")
     }
     public static func fill(_ text: String, _ values: [String: String]) -> String {
         values.reduce(text) { $0.replacingOccurrences(of: "⟨\($1.key)⟩", with: $1.value) }
