@@ -52,6 +52,10 @@ private final class Facts: MachineFacts, Sendable {
     func onWillSleep(_ action: @escaping @MainActor () -> Void) { self.action = action }
 }
 
+@MainActor private final class ModelTime {
+    var now = ContinuousClock.now
+}
+
 @MainActor private final class Harness {
     let root: URL
     let home: URL
@@ -62,6 +66,7 @@ private final class Facts: MachineFacts, Sendable {
     let facts = Facts()
     let feedback = Feedback()
     let sleep = Sleep()
+    let time = ModelTime()
     let model: CaptureModel
     init(remembered: Bool = false) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("capture-model-\(UUID().uuidString)")
@@ -70,7 +75,7 @@ private final class Facts: MachineFacts, Sendable {
         suite = "CaptureModelTests.\(UUID().uuidString)"; defaults = UserDefaults(suiteName: suite)!
         if remembered { defaults.set(home.appendingPathComponent("old.sqlite").path, forKey: CaptureModel.rememberedPathKey) }
         model = CaptureModel(engine: engine, facts: facts, cues: feedback, announcements: feedback,
-            home: home, support: support, defaults: defaults, sleep: sleep)
+            home: home, support: support, defaults: defaults, sleep: sleep, now: { [time] in time.now })
     }
     func cleanup() { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
     func ready(count: Int = 2, resume: Bool = false) {
@@ -757,4 +762,86 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         #expect(h.model.accepted == 0 && h.model.samples.allSatisfy { $0 == nil })
         #expect(!h.model.scanAvailable)
     }
+}
+
+@MainActor @Test func sampleColorsStayInTheirOwnPlacesAfterRetake() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    let colors: [RowColor] = (1...4).map { index in
+        let n = Double(index)
+        return RowColor(l: n * 20, a: n * 5, b: n * 10, c: n * 12,
+                        h: n * 30, xyz: [n * 10, n * 5, n], outsideSrgb: false)
+    }
+    for n: UInt8 in 1...3 {
+        h.model.consume(.sampleAccepted(row: 1, index: n, color: colors[Int(n) - 1], accepted: n, needed: 3))
+    }
+    #expect(h.model.samples == colors.prefix(3).map(Optional.some))
+    h.model.retake(2)
+    #expect(h.engine.calls.last == "retake:1:2")
+    h.model.consume(.sampleRetaken(row: 1, index: 2, accepted: 2, needed: 3))
+    #expect(h.model.samples == [colors[0], nil, colors[2]])
+    h.model.consume(.sampleAccepted(row: 1, index: 2, color: colors[3], accepted: 3, needed: 3))
+    #expect(h.model.samples == [colors[0], colors[3], colors[2]])
+}
+
+@MainActor @Test func saveRefusalAndHaltEmptyEverySamplePlace() throws {
+    for event: EngineEvent in [.saveRefused(row: 1, cause: .noRoom, outcome: .notSaved), .halted(cause: .disconnected)] {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        for n: UInt8 in 1...3 {
+            h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3))
+        }
+        h.model.consume(event)
+        #expect(h.model.accepted == 0)
+        #expect(h.model.samples == [nil, nil, nil])
+    }
+}
+
+@MainActor @Test func onlySleepAnnouncesTheSamplesItLetsGo() throws {
+    for reason: DiscardReason in [.sleep, .halted, .ended] {
+        for count: UInt8 in 0...3 {
+            let h = try Harness(); defer { h.cleanup() }; h.start()
+            if count > 0 {
+                for n in 1...count {
+                    h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3))
+                }
+            }
+            let before = h.feedback.announcements.count
+            h.model.consume(.samplesDiscarded(row: 1, reason: reason))
+            #expect(h.model.accepted == 0)
+            #expect(h.model.samples == [nil, nil, nil])
+            if reason == .sleep && count > 0 {
+                #expect(h.feedback.announcements.count == before + 1)
+                #expect(h.feedback.announcements.last?.text == "\(count) \(count == 1 ? "sample" : "samples") on SYN-1 let go")
+            } else { #expect(h.feedback.announcements.count == before) }
+        }
+    }
+}
+
+@MainActor @Test func saveLockoutRejectsDoublePressUntilHalfASecond() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    for n: UInt8 in 1...3 {
+        h.model.primaryAction()
+        #expect(h.engine.calls.last == "press")
+        h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3))
+    }
+    h.model.primaryAction()
+    #expect(h.engine.calls.last == "save:1")
+    h.model.consume(.savingRow(row: 1))
+    h.model.primaryAction()
+    #expect(h.engine.calls.last == "press")
+    h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: 2))
+    let before = h.engine.calls.count
+    h.model.primaryAction()
+    #expect(h.engine.calls.count == before)
+    #expect(h.feedback.cues.last == .pressRejected)
+    h.time.now += .milliseconds(499)
+    h.model.press()
+    #expect(h.engine.calls.count == before)
+    #expect(h.feedback.cues.suffix(2) == [.pressRejected, .pressRejected])
+    h.time.now += .milliseconds(1)
+    h.model.press()
+    #expect(h.engine.calls.count == before + 1)
+    #expect(h.engine.calls.last == "press")
+    h.model.consume(.sampleAccepted(row: 2, index: 1, color: color, accepted: 1, needed: 3))
+    h.model.press()
+    #expect(h.engine.calls.count == before + 2)
 }

@@ -585,3 +585,35 @@ extension CaptureViewTests {
     }
 }
 #endif
+
+extension CaptureViewTests {
+    @Test func emptySamplePlacesHaveNoExtraMarksAndOneSampleLabel() async throws {
+        let host = ViewWindow(SampleStrip(samples: [nil, ViewFixture.color, nil], simulated: true,
+            display: nil, disabled: false, retake: { _ in }))
+        defer { host.close() }
+        await host.settleAsync()
+        for n in 1...3 {
+            let place = try #require(host.find("sample.\(n)"))
+            let elements = [place] + host.descendants(place)
+            let labels = elements.compactMap { host.text($0, "accessibilityLabel") }
+            #expect(elements.filter {
+                host.text($0, "accessibilityLabel") == "Sample \(n)" ||
+                    host.text($0, "accessibilityValue") == "Sample \(n)"
+            }.count == 1)
+            #expect(labels.filter { $0 == "no current value" }.count == (n == 2 ? 0 : 1))
+            #expect(labels.contains("simulated reading") == (n == 2))
+            #expect(labels.contains("outside sRGB") == (n == 2))
+        }
+    }
+
+    @Test func savingKeepsSaveButtonAndForwardsItsPress() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(); fixture.capturing()
+        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
+        fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()
+        #expect(host.text(try #require(host.find("save")), "accessibilityLabel") == Copy.saveAndContinue)
+        #expect(host.find("scan") == nil)
+        try host.press("save")
+        #expect(fixture.engine.presses == 1)
+        #expect(fixture.engine.calls.allSatisfy { !$0.hasPrefix("save:") })
+    }
+}

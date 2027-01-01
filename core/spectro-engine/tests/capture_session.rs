@@ -120,6 +120,9 @@ impl Harness {
         h
     }
     fn at(directory: Arc<tempfile::TempDir>, open: bool) -> Self {
+        Self::at_with_mixed_set(directory, open, false)
+    }
+    fn at_with_mixed_set(directory: Arc<tempfile::TempDir>, open: bool, mixed: bool) -> Self {
         let path = directory.path().join("capture.sqlite");
         let lock = directory.path().join("owner");
         let (tx, events) = mpsc::channel();
@@ -128,7 +131,18 @@ impl Harness {
             manual: ManualClock::default(),
             scheduled: scheduled_tx,
         });
-        let engine = Engine::demo(clock.clone(), Arc::new(Events(tx)));
+        let device_clock = clock.clone();
+        let engine = Engine::new(clock.clone(), Arc::new(Events(tx)), move |sink| {
+            let sink: Arc<dyn EventSink> = if mixed {
+                Arc::new(MixedSetSink {
+                    sink,
+                    count: std::sync::atomic::AtomicUsize::new(0),
+                })
+            } else {
+                sink
+            };
+            Arc::new(spectro_device_sim::DemoDevice::new(sink, device_clock))
+        });
         if open {
             engine
                 .open_file(
@@ -1928,5 +1942,126 @@ fn retake_and_duplicate_save_during_save_are_rejected_without_changing_set() {
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "1");
     assert_eq!(sql(&h.path, "SELECT count(*) FROM sample"), "3");
     assert_eq!(sql(&h.path, "SELECT guard_count FROM session"), "0");
+    h.quit();
+}
+
+struct MixedSetSink {
+    sink: Arc<dyn EventSink>,
+    count: std::sync::atomic::AtomicUsize,
+}
+impl EventSink for MixedSetSink {
+    fn on_event(&self, mut event: DeviceEvent) {
+        if let EventKind::Measured(value) = &mut event.kind
+            && self
+                .count
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                == 1
+        {
+            for mode in &mut value.modes {
+                mode.spectrum = None;
+                mode.color = Some(InstrumentColor {
+                    xyz: [20., 30., 10.],
+                    illuminant: "D50".into(),
+                    observer: "2".into(),
+                });
+            }
+        }
+        self.sink.on_event(event);
+    }
+}
+
+#[test]
+fn halted_session_rejects_save_and_retake_without_writing() {
+    let h = Harness::new(2);
+    h.connect();
+    h.start();
+    for n in 1..=3 {
+        h.sample(1, n);
+    }
+    h.engine.disconnect().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::SamplesDiscarded {
+            row: 1,
+            reason: DiscardReason::Halted
+        }
+    );
+    assert_eq!(
+        h.next(),
+        EngineEvent::Halted {
+            cause: HaltCause::Disconnected
+        }
+    );
+    assert_eq!(h.next(), EngineEvent::Disconnected);
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::SessionHalted
+        }
+    );
+    h.engine.retake_sample(1, 2).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::SessionHalted
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM sample"), "0");
+    assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
+    h.quit();
+}
+
+#[test]
+fn reading_failure_on_save_refuses_halts_and_writes_nothing() {
+    let h = Harness::at_with_mixed_set(Arc::new(tempfile::tempdir().unwrap()), false, true);
+    h.engine
+        .create_collection(
+            "Synthetic mixed set".into(),
+            vec![cat::NewItem {
+                code: "MIXED".into(),
+                name: None,
+                alternate_code: None,
+                alternate_name: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(h.next(), EngineEvent::CollectionCreated { id: 1 });
+    h.connect();
+    h.start();
+    for n in 1..=3 {
+        h.sample(1, n);
+    }
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::CaptureRefused {
+            reason: CaptureReason::NonSpectralUnsupported
+        }
+    );
+    assert_eq!(
+        h.next(),
+        EngineEvent::SamplesDiscarded {
+            row: 1,
+            reason: DiscardReason::Halted
+        }
+    );
+    assert_eq!(
+        h.next(),
+        EngineEvent::Halted {
+            cause: HaltCause::InvalidMeasurement
+        }
+    );
+    h.engine.save_row(1).unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::TriggerRejected {
+            reason: Rejection::SessionHalted
+        }
+    );
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
+    assert_eq!(sql(&h.path, "SELECT count(*) FROM sample"), "0");
+    assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
     h.quit();
 }

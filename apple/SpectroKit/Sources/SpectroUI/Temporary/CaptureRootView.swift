@@ -129,6 +129,10 @@ public struct CaptureRootView: View {
         }
     }
 
+    private var saveButton: Bool {
+        model.state == .capturing(.review) || model.state == .capturing(.saving)
+    }
+
     private var captureArea: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let message = model.notice {
@@ -150,11 +154,11 @@ public struct CaptureRootView: View {
                               activity: model.state == .capturing(.scanning) ? .scanning : model.state == .capturing(.saving) ? .saving : model.state == .capturing(.review) ? .review : .waiting)
                         .frame(maxWidth: .infinity)
                     VStack(alignment: .trailing, spacing: 12) {
-                        Button(model.state == .capturing(.review) ? Copy.saveAndContinue : Copy.scan, action: scan)
+                        Button(saveButton ? Copy.saveAndContinue : Copy.scan, action: scan)
                             .buttonStyle(DesignButtonStyle(.primary, large: true))
                             // Return invokes this action, so its focus ring goes here.
                             .designFocusRing(captureFocused)
-                            .accessibilityIdentifier(model.state == .capturing(.review) ? "save" : "scan")
+                            .accessibilityIdentifier(saveButton ? "save" : "scan")
                         Text(position).accessibilityIdentifier("position")
                         CaptureTallies(rows: model.rows, captured: model.captured)
                             .foregroundStyle(DesignTokens.color("ink-2", scheme))

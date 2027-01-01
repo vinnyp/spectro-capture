@@ -41,6 +41,7 @@ extension CaptureEngine: CaptureEngineCalling {}
     /// A start or a load has been asked for and not answered; another would cross it.
     public private(set) var waitingForAnswer = false
     public private(set) var quitWaitsForSave = false
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let engine: any CaptureEngineCalling
     @ObservationIgnored private let facts: any MachineFacts
     @ObservationIgnored private let cues: any CuePlaying
@@ -54,12 +55,15 @@ extension CaptureEngine: CaptureEngineCalling {}
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var quitCompletion: (@MainActor (Bool) -> Void)?
     @ObservationIgnored private var haltNotice: CaptureNotice?
+    private static let lockoutWindow: Duration = .milliseconds(500)
+    @ObservationIgnored private var lockoutUntil: ContinuousClock.Instant?
     public static let rememberedPathKey = "SpectroCapture.collectionFile"
 
     public init(engine: any CaptureEngineCalling, events: AsyncStream<EngineEvent>? = nil,
                 facts: any MachineFacts, cues: any CuePlaying, announcements: any Announcing,
                 home: URL, support: URL, defaults: UserDefaults, fileManager: FileManager = .default,
-                sleep: (any SleepObserving)? = nil) {
+                sleep: (any SleepObserving)? = nil, now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+        self.now = now
         self.engine = engine; self.facts = facts; self.cues = cues; self.announcements = announcements
         self.defaults = defaults; self.fileManager = fileManager; self.support = support
         suggestedPath = home.appendingPathComponent("SpectroCapture/SpectroCapture.sqlite")
@@ -76,9 +80,9 @@ extension CaptureEngine: CaptureEngineCalling {}
     }
     public convenience init(stream: EngineStream, facts: any MachineFacts, cues: any CuePlaying,
                             announcements: any Announcing, home: URL, support: URL,
-                            defaults: UserDefaults, sleep: (any SleepObserving)? = nil) {
+                            defaults: UserDefaults, sleep: (any SleepObserving)? = nil, now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.init(engine: stream.engine, events: stream.events, facts: facts, cues: cues,
-                  announcements: announcements, home: home, support: support, defaults: defaults, sleep: sleep)
+                  announcements: announcements, home: home, support: support, defaults: defaults, sleep: sleep, now: now)
     }
     deinit { eventTask?.cancel() }
 
@@ -208,6 +212,9 @@ extension CaptureEngine: CaptureEngineCalling {}
     }
     public func press() {
         guard scanAvailable else { return }
+        if let lockoutUntil, now() < lockoutUntil {
+            cues.play(.pressRejected); return
+        }
         invoke { try engine.trigger() }
     }
     public func saveAndContinue() {
@@ -356,12 +363,16 @@ extension CaptureEngine: CaptureEngineCalling {}
             accepted = count; needed = total
             announce(TemporaryCopy.sampleRemoved(index))
             if scanAvailable { state = .capturing(.waiting) }
-        case .samplesDiscarded:
+        case let .samplesDiscarded(row, reason):
+            if reason == .sleep, accepted > 0 {
+                announce(Copy.samplesLetGo(accepted, code: rowByID[row]?.code ?? String(row)))
+            }
             resetSamples()
             if scanAvailable { state = .capturing(.waiting) }
         case .savingRow:
             if scanAvailable { state = .capturing(.saving) }
         case let .rowSaved(id, color, spread, next):
+            lockoutUntil = now() + Self.lockoutWindow
             let row = rowByID[id]
             let wasCaptured = row?.state == .captured
             row?.saved(color: color, spread: spread)

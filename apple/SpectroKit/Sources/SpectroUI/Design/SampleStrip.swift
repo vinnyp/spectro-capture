@@ -21,9 +21,11 @@ public struct SampleStrip: View {
                 HStack(spacing: 4) {
                     ColorChip(value: color.map { LabD50(l: $0.l, a: $0.a, b: $0.b) }, size: .sample)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Sample \(index + 1)").designText("label").fixedSize()
+                        Text("Sample \(index + 1)").designText("label").fixedSize().accessibilityHidden(true)
                         HStack(spacing: 4) {
-                            ForEach(SpecimenMark.allCases.filter { marks.contains($0) }, id: \.self) { MarkIcon($0) }
+                            if color != nil {
+                                ForEach(SpecimenMark.allCases.filter { marks.contains($0) }, id: \.self) { MarkIcon($0) }
+                            }
                         }.frame(height: 16)
                         ZStack {
                             Text(Copy.retake).designText(.init(size: 13, line: 18, weight: 500))

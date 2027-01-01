@@ -62,6 +62,10 @@ public enum Copy {
         headline: "Demo Device — readings are generated, not measured",
         body: "Everything works as it does with a real instrument, apart from a short list of hardware-only differences, and every reading is permanently marked as simulated.",
         actions: "None (always visible)")
+    // capture-mode E42
+    public static func samplesLetGo(_ count: UInt8, code: String) -> String {
+        "\(count) \(count == 1 ? "sample" : "samples") on \(code) let go"
+    }
     // capture-mode E45
     public static let captureE45 = Entry(
         headline: "The reading drifted — try again",

@@ -151,7 +151,10 @@ final class LaunchTests: XCTestCase {
         }
         if keyboard { app.typeKey(.return, modifierFlags: []) }
         else { element(app, "save").click() }
-        if let next { expectValue(element(app, "current-code"), next) }
+        if let next {
+            expectValue(element(app, "current-code"), next)
+            Thread.sleep(forTimeInterval: 0.5) // Capture R4.3: the next row rejects presses during lockout.
+        }
         else { XCTAssertTrue(element(app, "finished").waitForExistence(timeout: 20)) }
     }
 
