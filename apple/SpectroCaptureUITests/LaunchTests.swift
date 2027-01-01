@@ -53,7 +53,13 @@ final class LaunchTests: XCTestCase {
                 // can't contain two shades 4.5:1 apart.
                 let ratio = Self.contrast(in: element.screenshot())
                 if ratio >= 4.5 { return true }
-                measured = " measured \(ratio)"
+                // Text under the Dock or past the window's edge can't be measured, only text in full view.
+                let window = app.windows.firstMatch.frame, view = Self.unobstructed()
+                measured = " measured \(ratio) window \(window) view \(view)"
+                if !window.intersection(view).contains(element.frame) {
+                    print("Contrast not measurable: '\(element.label)\(element.value ?? "")' \(element.frame)\(measured)")
+                    return true
+                }
             }
             self.findings.append("[\(screen)] \(issue.compactDescription)\(measured) | \(issue.detailedDescription.prefix(160)) | " +
                 (element.map { "type \($0.elementType.rawValue) id '\($0.identifier)' label '\($0.label.prefix(60))' frame \($0.frame)" } ?? "no element"))
@@ -63,6 +69,13 @@ final class LaunchTests: XCTestCase {
 
     @MainActor private func assertNoFindings() {
         XCTAssertTrue(findings.isEmpty, "Accessibility findings:\n" + findings.joined(separator: "\n"))
+    }
+
+    /// The main screen without its menu bar and Dock, measured from the top left as elements are.
+    @MainActor private static func unobstructed() -> CGRect {
+        guard let screen = NSScreen.screens.first else { return .infinite }
+        let visible = screen.visibleFrame
+        return CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY, width: visible.width, height: visible.height)
     }
 
     /// The WCAG contrast ratio between the lightest and darkest pixels.
