@@ -53,7 +53,7 @@ Each requirement points to the rows that own the behavior. "Partly" means the na
 
 - R7. One accepted press makes exactly one measurement, belonging to the row that was current at the press. (Capture R4.1, R4.2, R4.18, partly: pauses and queue actions wait for slice 4, the instrument's button for slice 6)
 - R8. A press during a scan is rejected with its own sound and never queued. (Capture R4.3)
-- R9. When a row has all its samples, the app saves every sample, the mean, the spread, the conditions and the device snapshot before it confirms the row and moves on. (Capture R4.5, R4.6, R4.12, R4.13; R4.9, R4.14, R4.23, partly: the recents strip waits for slice 2 and disagreement handling for slice 4; DF R1.10, R2.1)
+- R9. The surface shows each sample in its own color and any one can be re-taken; when a row has all its samples it waits for "Save and continue" (Capture R4.19, R4.27, R4.28, F81). The app then saves every sample, the mean, the spread, the conditions and the device snapshot before it confirms the row and moves on. (Capture R4.5, R4.6, R4.12, R4.13; R4.9, R4.14, R4.23, partly: the recents strip waits for slice 2 and disagreement handling for slice 4; DF R1.10, R2.1)
 - R10. Sample and row confirmations reach the user through two senses and are announced to assistive technology without needing focus. (Capture R4.7, R4.13, R4.17)
 - R11. The Demo Device is paced and never instant. (Device R6.27; Capture R11.3)
 
@@ -84,14 +84,14 @@ All use a synthetic collection of rows A, B and C with three samples per row.
 - AE1. **Covers R1, R2.** Given a clean Mac, when the user accepts the suggested location, quits and relaunches, then one file exists and the question is not asked again.
 - AE2. **Covers R4, R5, R6.** Given no license and no hardware, when the user picks the Demo Device and starts a session, then no license prompt appears, the simulated indicator is visible and row A is current.
 - AE3. **Covers R7, R8, R11.** Given a scan held open, when the user presses the trigger five times, then five rejection sounds play and exactly one measurement was requested.
-- AE4. **Covers R9, R10, R12.** Given row A at two of three samples, when the third arrives, then all three samples and the mean are in the file before the row confirmation, and B becomes current.
+- AE4. **Covers R9, R10, R12.** Given row A at two of three samples, when the third arrives and the user saves, then all three samples and the mean are in the file before the row confirmation, and B becomes current.
 - AE5. **Covers R13.** Given a saved color outside sRGB, when the list is shown, then its chip carries the outside-sRGB mark and rows B and C have empty chips.
 - AE6. **Covers R15.** Given A saved and B at two of three samples, when the user quits, relaunches, picks the Demo Device and resumes, then A appears once and B starts at its first sample.
 - AE7. **Covers R15.** Given a save that committed just before the app was killed, when it reopens, then the reading is present once and the next pending row is current.
-- AE8. **Covers R16.** Given C at two of three samples and A and B captured, when the third arrives and the user presses again, then the session is complete and no measurement is requested.
-- AE9. **Covers R17.** Given a store that refuses the write, when a row's last sample arrives, then there is no row confirmation, no advance, and the failure is named.
+- AE8. **Covers R16.** Given C at two of three samples and A and B captured, when the third arrives, the user saves and then presses again, then the session is complete and no measurement is requested.
+- AE9. **Covers R17.** Given a store that refuses the write, when a complete row is saved, then there is no row confirmation, no advance, and the failure is named.
 - AE10. **Covers R3.** Given the app has the file open, when a second copy starts, then it is refused. After the first copy is killed, the file opens.
-- AE11. **Covers R18.** Given the open file is renamed in the middle of a row, when the row's last sample arrives, then nothing is reported saved and earlier readings are intact in the renamed file.
+- AE11. **Covers R18.** Given the open file is renamed in the middle of a row, when the complete row is saved, then nothing is reported saved and earlier readings are intact in the renamed file.
 
 ### Scope Boundaries
 
@@ -173,6 +173,8 @@ sequenceDiagram
   S->>C: trigger again
   C-->>S: rejected
   D-->>C: result, same ID
+  C-->>S: sample's color, set complete
+  S->>C: save and continue
   C->>W: save the whole set
   W-->>C: committed and flushed
   C-->>S: row confirmed, next row current
@@ -186,7 +188,11 @@ stateDiagram-v2
   Ready --> Waiting: checks pass
   Waiting --> Scanning: trigger accepted
   Scanning --> Waiting: more samples needed
-  Scanning --> Saving: set complete
+  Waiting --> Waiting: re-take a sample
+  Scanning --> Review: set complete
+  Review --> Waiting: re-take a sample
+  Review --> Saving: save and continue
+  Review --> Halted: disconnect
   Saving --> Waiting: saved, next row
   Saving --> Complete: saved, no rows left
   Saving --> Halted: save refused

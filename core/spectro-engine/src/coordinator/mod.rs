@@ -1,11 +1,22 @@
 //! Single-owner decision loop. All foreign calls, including event delivery, run elsewhere.
+mod storage;
+use crate::{
+    capture::{Capture, RowColor, State},
+    preflight::{Report, ShellFacts},
+    store_worker::{self, Answer, Job},
+};
+use spectro_catalog as catalog;
 use spectro_device::*;
+pub use spectro_store::CollectionSummary;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicUsize, Ordering},
     mpsc,
 };
 use std::time::Duration;
+use std::{collections::BTreeMap, path::PathBuf};
+use storage::Pending;
+pub use storage::*;
 
 /// Provisional until the hardware spike closes the timing questions.
 pub const CONNECT_TAKEOVER_DEADLINE: Duration = Duration::from_secs(2);
@@ -24,6 +35,15 @@ pub enum Initiator {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
     ScanInFlight,
+    SetWaiting,
+    NothingToSave,
+    NoSuchSample,
+    Saving,
+    Complete,
+    Quitting,
+    Starting,
+    NeedsReopen,
+    EndNotSaved,
     NoSession,
     SessionHalted,
     NotConnected,
@@ -35,11 +55,90 @@ pub enum Rejection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HaltCause {
     Disconnected,
+    Save,
+    FileMoved,
+    FileChanged,
+    InvalidMeasurement,
     DeviceNotResponding,
     Device(DeviceError),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    FileReady {
+        path: String,
+        collections: Vec<CollectionSummary>,
+    },
+    FileRefused {
+        path: String,
+        reason: FileReason,
+    },
+    CreateRefused {
+        reason: FileReason,
+    },
+    CollectionCreated {
+        id: i64,
+    },
+    CollectionRefused {
+        reason: CollectionReason,
+    },
+    CollectionLoaded {
+        collection: catalog::Collection,
+        rows: Vec<LoadedRow>,
+        resume_available: bool,
+    },
+    PreflightReport {
+        report: Report,
+    },
+    CaptureStarted {
+        session: i64,
+        collection: i64,
+        resumed: bool,
+        current_row: i64,
+        samples_needed: u8,
+    },
+    CaptureRefused {
+        reason: CaptureReason,
+    },
+    SampleAccepted {
+        row: i64,
+        index: u8,
+        color: RowColor,
+        accepted: u8,
+        needed: u8,
+    },
+    SampleRetaken {
+        row: i64,
+        index: u8,
+        accepted: u8,
+        needed: u8,
+    },
+    SamplesDiscarded {
+        row: i64,
+        reason: DiscardReason,
+    },
+    SavingRow {
+        row: i64,
+    },
+    RowSaved {
+        row: i64,
+        color: RowColor,
+        spread: Option<f64>,
+        next_row: Option<i64>,
+    },
+    SaveRefused {
+        row: i64,
+        cause: SaveCause,
+        outcome: SaveOutcome,
+    },
+    CaptureComplete {
+        collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
+    },
+    ReadyToQuit,
+    /// The save that quitting waited for failed. The app stays open to say so.
+    QuitCancelled,
     Connecting {
         connection: ConnectionId,
         operation: OperationId,
@@ -113,9 +212,23 @@ impl std::error::Error for EngineError {}
 enum Message {
     Connect(DeviceId, Initiator),
     Disconnect,
-    Start,
+    Start(i64, ShellFacts),
+    File(bool, String, String),
+    ListCollections,
+    LoadCollection(i64),
+    CreateCollection(String, Vec<catalog::NewItem>),
+    Store(u64, Box<spectro_store::Result<Answer>>),
+    StoreMoved,
+    Sleep,
+    Quit,
+    #[cfg(feature = "test-controls")]
+    FailSave(spectro_store::Error),
+    #[cfg(feature = "test-controls")]
+    StoreHook(Box<dyn FnOnce(&mut spectro_store::Writer) + Send>),
     End,
     Trigger,
+    SaveRow(i64),
+    RetakeSample(i64, u8),
     Shutdown,
     Device(DeviceEvent),
     Takeover(ConnectionId),
@@ -144,6 +257,13 @@ pub struct Engine {
     status: Arc<AtomicU8>,
 }
 impl Engine {
+    pub fn demo(clock: Arc<dyn Clock>, sink: Arc<dyn EngineSink>) -> Self {
+        let device_clock = clock.clone();
+        Self::new(clock, sink, move |events| {
+            Arc::new(spectro_device_sim::DemoDevice::new(events, device_clock))
+        })
+    }
+
     pub fn new(
         clock: Arc<dyn Clock>,
         sink: Arc<dyn EngineSink>,
@@ -208,11 +328,53 @@ impl Engine {
     pub fn disconnect(&self) -> Result<(), EngineError> {
         self.send(Message::Disconnect)
     }
-    pub fn start_session(&self) -> Result<(), EngineError> {
-        self.send(Message::Start)
+    pub fn start_capture(&self, collection: i64, facts: ShellFacts) -> Result<(), EngineError> {
+        self.send(Message::Start(collection, facts))
+    }
+    pub fn create_file(&self, path: String, lock: String) -> Result<(), EngineError> {
+        self.send(Message::File(true, path, lock))
+    }
+    pub fn open_file(&self, path: String, lock: String) -> Result<(), EngineError> {
+        self.send(Message::File(false, path, lock))
+    }
+    pub fn list_collections(&self) -> Result<(), EngineError> {
+        self.send(Message::ListCollections)
+    }
+    pub fn load_collection(&self, id: i64) -> Result<(), EngineError> {
+        self.send(Message::LoadCollection(id))
+    }
+    pub fn create_collection(
+        &self,
+        name: String,
+        rows: Vec<catalog::NewItem>,
+    ) -> Result<(), EngineError> {
+        self.send(Message::CreateCollection(name, rows))
+    }
+    pub fn system_will_sleep(&self) -> Result<(), EngineError> {
+        self.send(Message::Sleep)
+    }
+    pub fn prepare_to_quit(&self) -> Result<(), EngineError> {
+        self.send(Message::Quit)
+    }
+    #[cfg(feature = "test-controls")]
+    pub fn fail_next_save(&self, error: spectro_store::Error) -> Result<(), EngineError> {
+        self.send(Message::FailSave(error))
+    }
+    #[cfg(feature = "test-controls")]
+    pub fn store_hook(
+        &self,
+        hook: Box<dyn FnOnce(&mut spectro_store::Writer) + Send>,
+    ) -> Result<(), EngineError> {
+        self.send(Message::StoreHook(hook))
     }
     pub fn end_session(&self) -> Result<(), EngineError> {
         self.send(Message::End)
+    }
+    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
+        self.send(Message::SaveRow(row))
+    }
+    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
+        self.send(Message::RetakeSample(row, index))
     }
     pub fn trigger(&self) -> Result<(), EngineError> {
         self.send(Message::Trigger)
@@ -249,9 +411,9 @@ enum Call {
     Cancel,
     Measure,
 }
-struct Job(ConnectionId, OperationId, Call);
+struct DeviceJob(ConnectionId, OperationId, Call);
 struct Worker {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<DeviceJob>,
     generation: u64,
     pending: usize,
 }
@@ -268,14 +430,14 @@ impl Worker {
         live: Arc<AtomicUsize>,
         generation: u64,
     ) -> Self {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<DeviceJob>();
         live.fetch_add(1, Ordering::AcqRel);
         let guard = Live(live);
         std::thread::Builder::new()
             .name(format!("spectro-device-call-{generation}"))
             .spawn(move || {
                 let _guard = guard;
-                for Job(c, o, call) in rx {
+                for DeviceJob(c, o, call) in rx {
                     let kind = match &call {
                         Call::Connect(_) => CallKind::Connect,
                         Call::Disconnect => CallKind::Disconnect,
@@ -310,7 +472,7 @@ impl Worker {
     fn call(&mut self, c: ConnectionId, o: OperationId, call: Call) {
         self.pending += 1;
         self.tx
-            .send(Job(c, o, call))
+            .send(DeviceJob(c, o, call))
             .expect("device call worker stopped");
     }
 }
@@ -331,6 +493,18 @@ struct PendingConnect {
     failed_cancel: bool,
 }
 struct Loop {
+    store: store_worker::Worker,
+    jobs: BTreeMap<u64, Pending>,
+    file: Option<String>,
+    file_creating: Option<u64>,
+    capture: Option<Capture>,
+    starting: Option<u64>,
+    saving: Option<u64>,
+    scan_row: Option<i64>,
+    quitting: bool,
+    quit_closing: bool,
+    quit_ready: bool,
+    uncertain: bool,
     device: Arc<dyn SpectroDevice>,
     clock: Arc<dyn Clock>,
     tx: mpsc::Sender<Message>,
@@ -352,7 +526,33 @@ impl Loop {
         tx: mpsc::Sender<Message>,
         events: mpsc::Sender<EngineEvent>,
     ) -> Self {
+        let reply = tx.clone();
+        let moved = tx.clone();
+        let fatal = tx.clone();
+        let store = store_worker::Worker::new(
+            move |ticket, answer| {
+                let _ = reply.send(Message::Store(ticket, Box::new(answer)));
+            },
+            move || {
+                let _ = moved.send(Message::StoreMoved);
+            },
+            move || {
+                let _ = fatal.send(Message::DeviceCallPanicked);
+            },
+        );
         Self {
+            store,
+            jobs: BTreeMap::new(),
+            file: None,
+            file_creating: None,
+            capture: None,
+            starting: None,
+            saving: None,
+            scan_row: None,
+            quitting: false,
+            quit_closing: false,
+            quit_ready: false,
+            uncertain: false,
             device,
             clock,
             tx,
@@ -384,6 +584,18 @@ impl Loop {
             && !session.halted
         {
             session.halted = true;
+            self.scan_row = None;
+            if let Some(c) = &mut self.capture {
+                // A set being saved is not lost; its answer is still to come.
+                let (row, lost) = (c.current, c.accepted() > 0 && self.saving.is_none());
+                c.halt(self.clock.now());
+                if lost {
+                    self.emit(EngineEvent::SamplesDiscarded {
+                        row,
+                        reason: DiscardReason::Halted,
+                    });
+                }
+            }
             self.emit(EngineEvent::Halted { cause });
         }
     }
@@ -586,11 +798,13 @@ impl Loop {
                     .as_ref()
                     .is_some_and(|s| s.identity.same_device(&value.identity) && !s.halted)
                 {
+                    let row = self.scan_row.take().expect("scan has bound row");
                     self.emit(EngineEvent::Measurement {
                         connection: event.connection_id,
                         operation,
-                        value,
+                        value: value.clone(),
                     });
+                    self.accept_sample(row, value);
                 } else {
                     self.halt(HaltCause::Device(DeviceError::UnrecognizedDeviceError));
                 }
@@ -605,13 +819,20 @@ impl Loop {
                     });
                 }
             }
-            EventKind::State(_) | EventKind::Discovered(_) => {}
+            EventKind::State(state) => {
+                self.connection.as_mut().unwrap().state = Some(state);
+            }
+            EventKind::Discovered(_) => {}
         }
     }
     fn run(mut self, rx: mpsc::Receiver<Message>) -> bool {
         while let Ok(message) = rx.recv() {
             match message {
-                Message::Connect(d, i) => self.connect(d, i),
+                Message::Connect(d, i) => {
+                    if !self.quitting {
+                        self.connect(d, i);
+                    }
+                }
                 Message::Disconnect => {
                     if let Some(pending) = self.takeover.take()
                         && pending.disconnect
@@ -625,44 +846,146 @@ impl Loop {
                     }
                     self.emit(EngineEvent::Disconnected);
                 }
-                Message::Start => {
-                    if self.session.is_some() {
-                        self.reject(Rejection::SessionAlreadyStarted);
-                    } else if let Some(c) = &self.connection {
-                        if let Some(state) = &c.state {
-                            if state.identity.serial.is_none() {
-                                self.reject(Rejection::SerialUnknown);
-                                continue;
-                            }
-                            let identity = state.identity.clone();
-                            self.session = Some(Session {
-                                identity: identity.clone(),
-                                halted: false,
-                            });
-                            self.emit(EngineEvent::SessionStarted { identity });
+                Message::Start(id, facts) => self.start_capture(id, facts),
+                Message::File(create, path, lock) => {
+                    if self.capturing()
+                        || self.saving.is_some()
+                        || self.quitting
+                        || !self.jobs.is_empty()
+                    {
+                        let reason = FileReason::Busy;
+                        self.emit(if create {
+                            EngineEvent::CreateRefused { reason }
                         } else {
-                            self.reject(Rejection::NotConnected);
+                            EngineEvent::FileRefused { path, reason }
+                        });
+                        continue;
+                    }
+                    let job = if create {
+                        Job::Create {
+                            path: PathBuf::from(&path),
+                            lock: PathBuf::from(lock),
                         }
                     } else {
-                        self.reject(Rejection::NotConnected);
+                        Job::Open {
+                            path: PathBuf::from(&path),
+                            lock: PathBuf::from(lock),
+                        }
+                    };
+                    let pending = if create {
+                        Pending::Create(path)
+                    } else {
+                        Pending::Open(path)
+                    };
+                    self.file = None;
+                    let ticket = self.submit(job, pending);
+                    if create {
+                        self.file_creating = Some(ticket);
                     }
+                }
+                Message::ListCollections => {
+                    if !self.quitting {
+                        self.submit(Job::ListCollections, Pending::List);
+                    }
+                }
+                Message::LoadCollection(id) => {
+                    if !self.quitting {
+                        self.submit(Job::LoadCollection(id), Pending::Load);
+                    }
+                }
+                Message::CreateCollection(name, rows) => {
+                    if self.uncertain {
+                        self.emit(EngineEvent::CollectionRefused {
+                            reason: CollectionReason::NeedsReopen,
+                        });
+                    } else if !self.quitting {
+                        self.submit(
+                            Job::CreateCollection {
+                                name,
+                                rows,
+                                at: self.clock.utc_now(),
+                            },
+                            Pending::Collection,
+                        );
+                    }
+                }
+                Message::Store(ticket, answer) => self.store_answer(ticket, *answer),
+                Message::StoreMoved => {
+                    if self.saving.is_none() {
+                        self.halt(HaltCause::FileMoved);
+                    }
+                }
+                Message::Sleep => self.sleep(),
+                Message::Quit => {
+                    if !self.quitting {
+                        self.quitting = true;
+                        if self.saving.is_none() {
+                            self.cancel_scan();
+                        }
+                    }
+                    self.quit_progress();
+                }
+                #[cfg(feature = "test-controls")]
+                Message::FailSave(error) => {
+                    self.submit(Job::FailSave(error), Pending::Hook);
+                }
+                #[cfg(feature = "test-controls")]
+                Message::StoreHook(hook) => {
+                    self.submit(Job::Hook(hook), Pending::Hook);
                 }
                 Message::End => {
-                    if let (Some(c), Some(o)) = (&self.connection, self.scan.take())
-                        && let Some(w) = &mut self.worker
-                    {
-                        w.call(c.id, o, Call::Cancel);
-                    }
-                    self.session = None;
-                    self.emit(EngineEvent::SessionEnded);
-                }
-                Message::Trigger => {
-                    let rejected = match &self.session {
-                        None => Some(Rejection::NoSession),
-                        Some(s) if s.halted => Some(Rejection::SessionHalted),
-                        _ if self.scan.is_some() => Some(Rejection::ScanInFlight),
-                        _ => None,
+                    let ending = self.jobs.values().any(|j| matches!(j, Pending::End));
+                    let refusal = if self.quitting {
+                        Some(Rejection::Quitting)
+                    } else if self.uncertain {
+                        Some(Rejection::NeedsReopen)
+                    } else if self.saving.is_some() || ending {
+                        Some(Rejection::Saving)
+                    } else if self.starting.is_some() {
+                        Some(Rejection::Starting)
+                    } else {
+                        None
                     };
+                    if let Some(reason) = refusal {
+                        self.reject(reason);
+                        continue;
+                    }
+                    self.cancel_scan();
+                    self.discard_samples(DiscardReason::Ended);
+                    if let Some(c) = self.capture.as_mut() {
+                        if c.state == State::Complete {
+                            self.capture = None;
+                            self.session = None;
+                            self.emit(EngineEvent::SessionEnded);
+                        } else {
+                            let id = c.session.id;
+                            let elapsed = c.elapsed_ms(self.clock.now());
+                            let guard = c.guard_count;
+                            c.halt(self.clock.now());
+                            self.session.as_mut().unwrap().halted = true;
+                            self.submit(
+                                Job::EndSession {
+                                    id,
+                                    elapsed,
+                                    guard,
+                                    at: self.clock.utc_now(),
+                                },
+                                Pending::End,
+                            );
+                        }
+                    } else {
+                        self.emit(EngineEvent::SessionEnded);
+                    }
+                }
+                Message::SaveRow(row) => self.save_row(row),
+                Message::RetakeSample(row, index) => self.retake_sample(row, index),
+                Message::Trigger => {
+                    let rejected = self.capture_rejection().or_else(|| {
+                        self.capture
+                            .as_ref()
+                            .filter(|c| c.state == State::Review)
+                            .map(|_| Rejection::SetWaiting)
+                    });
                     if let Some(reason) = rejected {
                         self.emit(EngineEvent::TriggerRejected { reason });
                         continue;
@@ -680,6 +1003,9 @@ impl Loop {
                     };
                     let o = OperationId(self.id());
                     self.scan = Some(o);
+                    let capture = self.capture.as_mut().expect("session has capture");
+                    self.scan_row = Some(capture.current);
+                    capture.state = State::Scanning;
                     let tx = self.tx.clone();
                     self.clock.schedule(
                         LIVENESS_TIMEOUT,
@@ -765,5 +1091,81 @@ impl Loop {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod capture_binding_tests {
+    use super::*;
+    struct Silent;
+    impl EventSink for Silent {
+        fn on_event(&self, _: DeviceEvent) {}
+    }
+    #[test]
+    fn measurement_keeps_press_binding_if_current_row_changes_before_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = spectro_store::Writer::create_with_lock(
+            &dir.path().join("binding.sqlite"),
+            &dir.path().join("owner"),
+        )
+        .unwrap();
+        let state = spectro_device_sim::demo_state();
+        let at = "1970-01-01T00:00:00.000Z";
+        let cid = writer
+            .create_collection(
+                "synthetic",
+                &(0..2)
+                    .map(|i| catalog::NewItem {
+                        code: format!("S{i}"),
+                        name: None,
+                        alternate_code: None,
+                        alternate_name: None,
+                    })
+                    .collect::<Vec<_>>(),
+                at,
+            )
+            .unwrap();
+        let collection = writer.reader().unwrap().collection(cid).unwrap();
+        let session = writer
+            .start_session(cid, &spectro_store::device_snapshot(&state.identity), at)
+            .unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let (tx, _) = mpsc::channel();
+        let (events, out) = mpsc::channel();
+        let device = Arc::new(spectro_device_sim::DemoDevice::new(
+            Arc::new(Silent),
+            clock.clone(),
+        ));
+        let mut coordinator = Loop::new(device, clock.clone(), tx, events);
+        coordinator.connection = Some(Connection {
+            id: ConnectionId(1),
+            operation: OperationId(2),
+            state: Some(state.clone()),
+        });
+        coordinator.session = Some(Session {
+            identity: state.identity.clone(),
+            halted: false,
+        });
+        coordinator.capture = Some(Capture::new(collection, session, clock.now()).unwrap());
+        // Exercise the operation's immutable binding independently of current queue selection.
+        coordinator.scan = Some(OperationId(3));
+        coordinator.scan_row = Some(1);
+        coordinator.capture.as_mut().unwrap().current = 2;
+        coordinator.event(DeviceEvent {
+            connection_id: ConnectionId(1),
+            operation_id: Some(OperationId(3)),
+            kind: EventKind::Measured(spectro_device_sim::synthetic_result(&state, 0)),
+        });
+        assert!(matches!(
+            out.recv().unwrap(),
+            EngineEvent::Measurement { .. }
+        ));
+        assert_eq!(
+            out.recv().unwrap(),
+            EngineEvent::CaptureRefused {
+                reason: CaptureReason::InvalidMeasurement
+            }
+        );
+        assert_eq!(coordinator.capture.as_ref().unwrap().accepted(), 0);
     }
 }

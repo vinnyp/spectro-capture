@@ -37,7 +37,7 @@ scripts/build-core shipping
 open apple/SpectroCapture.xcodeproj
 ```
 
-Run the `SpectroCapture` scheme. The placeholder window shows the linked Rust core version. For a command-line Release build and inspection:
+Run the `SpectroCapture` scheme. Choose a file location, select Demo Device, and use Debug → Load sample list (developer). Start capture and scan with the button or Return while the capture area has focus. The twelve invented swatches take three samples each. Quit and reopen to resume. Use sample data only until gate G1; the development file format is not a stable user format. For a command-line Release build and inspection:
 
 ```sh
 xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -configuration Release -derivedDataPath apple/DerivedData/shipping build
@@ -48,11 +48,21 @@ swift test --package-path apple/SpectroKit
 swift test --package-path apple/SpectroKit --sanitize thread
 ```
 
-Build the test host with its own core variant, then run the launch test:
+Build the test host with its own core variant, then build or run the end-to-end tests:
 
 ```sh
 scripts/build-core test-controls
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost build-for-testing
 xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/testhost test
+```
+
+The test host refuses to run without `SPECTRO_TEST_FOLDER` naming an existing temporary folder. The UI tests create and pass that folder themselves. It supplies the host's home, support folder and unique defaults suite. The published app has no environment override. The host loads three of the same invented swatches through its developer toolbar button and checks the linked core version.
+
+To build the shipping scheme for testing, regenerate the shipping core first:
+
+```sh
+scripts/build-core shipping
+xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCapture -destination 'platform=macOS,arch=arm64' -derivedDataPath apple/DerivedData/shipping build-for-testing
 ```
 
 Allow Xcode's UI-test runner to control the Mac when macOS requests permission. Each app target rejects the other core variant. Regenerate `shipping` before returning to the published app. Do not run a Swift build while replacing the generated core. Both variants use local ad hoc signing and contain no vendor SDK. Development builds are unsandboxed pending ADR-0007.

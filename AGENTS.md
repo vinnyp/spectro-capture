@@ -36,7 +36,7 @@ Source of truth, in this order:
 - v1 instruments: Nix Spectro 2 and Spectro L, with the Spectro 2 as the model the project verifies on; nothing the project publishes contains the Nix SDK or a license key, so the published app has no live instrument support and the live build is made locally with the builder's own SDK copy and key ([ADR-0002](docs/decisions/0002-v1-instrument-scope.md))
 - Module layout, the `SpectroDevice` seam, threads and test controls ([ADR-0005](docs/decisions/0005-module-layout-and-runtime.md)): the seam is a Rust trait, the Demo Device is Rust, and only the `NixDevice` Swift package imports the vendor SDK
 - macOS 15 or later, Apple silicon only ([ADR-0006](docs/decisions/0006-minimum-macos-version.md))
-- Storage ([ADR-0003](docs/decisions/0003-storage.md)): the app bundles its own SQLite (3.55.0 or later), the file must stay readable by `sqlite3` 3.43.2, one writer connection, no stored search index, no `INSERT OR REPLACE` and no `ANALYZE`; the full table definitions are reviewed before any release writes a user's file
+- Storage ([ADR-0003](docs/decisions/0003-storage.md)): the app bundles its own SQLite (3.55.0 or later), the file must stay readable by `sqlite3` 3.43.2, one writer connection, no stored search index, no `OR REPLACE` or `REPLACE INTO`, and no `ANALYZE`; the full table definitions are reviewed before any release writes a user's file
 - Swift 6 strict concurrency from the first commit; Swift Testing for new tests; XCTest for UI tests and for tests that must also run on macOS 15 (ADR-0001, ADR-0006)
 
 **Recommended, no ADR yet** — the outcome of the architecture research, treat as a strong default rather than a rule until an ADR lands:
@@ -84,6 +84,10 @@ The Rust workspace is in place. Current tree:
 ```
 core/                         — Rust workspace, toolchain and crate boundaries (ADR-0005)
 apple/                        — Swift 6 package, app/test-host project and xcconfig settings
+  SpectroCapture/             — one-window Demo Device app and Debug-only invented sample list
+  SpectroCaptureTestHost/     — isolated UI host; requires SPECTRO_TEST_FOLDER
+  SpectroCaptureUITests/      — XCTest quit/reopen/resume and duplicate-list journeys
+  SpectroKit/                 — core bridge, system services, capture model, views and unit tests
 scripts/                      — core build, dependency/import/release checks and Python tests
 docs/
   product/vision.md          — product vision, scope, personas, journeys

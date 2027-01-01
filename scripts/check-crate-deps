@@ -37,7 +37,7 @@ RUST_TOKEN = re.compile(
     re.DOTALL,
 )
 SQL_RULES = {
-    "INSERT OR REPLACE": r"\bINSERT\s+OR\s+REPLACE\b",
+    "OR REPLACE": r"\bOR\s+REPLACE\b",
     "REPLACE INTO": r"\bREPLACE\s+INTO\b",
     "ANALYZE statement": r"\bANALYZE\b",
     "PRAGMA optimize": r"\bPRAGMA\s+(?:\w+\s*\.\s*)?optimize\b",
@@ -82,6 +82,14 @@ def rust_parts(source):
         pos = end
     code.append(source[pos:])
     return "".join(code), strings
+
+
+def sql_code(source):
+    """Remove comments and quoted values without joining adjacent SQL tokens."""
+    return re.sub(
+        r"'(?:(?:'')|[^'])*'|\"(?:(?:\"\")|[^\"])*\"|`[^`]*`|--[^\n]*|/\*.*?\*/",
+        " ", source, flags=re.DOTALL,
+    )
 
 
 def check(core):
@@ -130,7 +138,7 @@ def check(core):
         else:
             fragments = [source]
         for label, pattern in SQL_RULES.items():
-            if any(re.search(pattern, fragment, re.IGNORECASE) for fragment in fragments):
+            if any(re.search(pattern, sql_code(fragment), re.IGNORECASE) for fragment in fragments):
                 errors.append(f"{path.relative_to(core)}: forbidden SQL: {label}")
     return errors
 

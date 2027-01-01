@@ -149,6 +149,7 @@ Cross-document:
 - [x] **DF** — OQ 2 distinguishes ADR-0003's required SQLite features from ADR-0006's macOS floor; owner ratifies the reader floor after both. — PR #17 agent-build amendment.
 - [ ] **QC & Comparison** — when that PRD is written, a QC ΔE comparison against an imported canonical value works as against any other, the imported mark showing ([Import F79](import/prd-inventory-import-fences.md), owner decision N11 of the [Nix Toolkit import review log](../agent-reviews/2026-09-26-nix-toolkit-import-peer-reviews.md#round-0--owner-adjudication-2026-09-26)).
 
+- [ ] **Capture** — peer review of F81 (sample preview, re-take any sample, "Save and continue") against every row it names, and against Device R5.2 and R5.10, whose held reading is now one the operator has accepted, and Device R5.15 and UJ5-a, whose "incomplete set" now includes a complete one not yet accepted. Collection Mode UJ9.5-d times its edits to a set's last sample and should time them to "Save and continue".
 - [x] **DF / Device / Capture / Collection Mode / Export / Import** — peer review of the 2026-12-29 owner decisions (DF F71–F73 and F75–F78, Device F34 and F35, Capture F78–F80, Collection Mode F224 and F225, Export F36), before the first build PR that carries any of their rows. — done 2026-12-29, [review log](../agent-reviews/2026-12-29-owner-decisions-peer-review.md).
 - [ ] **Collection Mode** — a place and wording for DF F72's "updating" mark, before the slice that builds recalculation.
 - [ ] **Collection Mode** — an upper bound on how long All items search may take to load (R8.2), set from a measurement on the slowest supported Mac.
@@ -258,6 +259,7 @@ Decisions taken when v1 is cut.
 
 - [x] **Collection Mode / DF** — delete-undo's fate at v1 release — settled 2026-12-29 by owner decision: out of v1 (DF F71, Collection Mode F224).
 - [ ] **DF** — at v1 release the owner decides what tells the user about full-disk retention — a decision, not a default. The reviews recommend that v1 ship the help-docs full-disk line in any case, since no E35 option covers a clearing a full volume stops, or a main-file wipe it refuses (Collection Mode F219, DF F63), with no outside read ever running, with option (a) or (b) of the E35 copy choice (Data Foundation, next pass) on top; option (c) alone ships no true disclosure (Collection Mode F218, DF F62, its round-18 privacy review's PRIV18-1 and its round-19 product-marketing, product-manager and privacy reviews' PMM19-3, R19-4 and PRIV19-2; added in PR #21).
+- [ ] **Release** — the app shows the CIE's credit and CC BY-SA 4.0 license for the color tables it contains, wherever it lists third-party licenses ([source and terms](../../core/spectro-color/data/README.md)).
 
 ## v2 candidates
 

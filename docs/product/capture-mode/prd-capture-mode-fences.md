@@ -733,6 +733,20 @@ Historical baseline at commit 6e0ec45: rows R1.1–R11.10, E1–E37, M1–M8 wer
 
 **Carried by:** R4.3, UJ1-c3.
 
+### F81 — The operator sees every sample, can re-take any of them, and accepts the set (2026-12-31)
+
+**Authority:** owner decision, 2026-12-31, after using the first working build: "when the swatch is being scanned, I should be able to see a preview of each sample. i.e. if there are 3 samples, I should see all 3 of those samples and have the ability to re-take a sample if its incorrect." Asked what happens after the last sample, the owner chose "Wait for me to confirm" over saving and moving on with the finished samples left on screen. The question said what it costs: one more press per swatch, and an unconfirmed set is lost on quit. Peer review pending.
+
+**Decision:** (1) The capture surface shows each sample of the current set in its own colour. (2) "Re-take sample" takes any one sample of the set, not only the last. (3) A complete set is saved, and the queue advances, only when the operator chooses "Save and continue". Until then it is a partial set, so quit, sleep, a halt, "Pause" and ending the session drop it.
+
+**Supersedes:** R4.19's "discards the last sample of the current set and nothing else", and saving on the last sample's arrival (R4.13, M1). The save itself still advances the queue with no further action (R4.14).
+
+**Claude's, for the owner to change:** the label "Save and continue"; Return doing it; the single-sample case waiting too; and LOCKOUT_WINDOW also following a save.
+
+**Not decided:** whether the instrument's own button, if the app can receive it (OQ 2), also accepts a set. Until then a press of it is rejected like any other trigger press.
+
+**Carried by:** R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, M1, M11, OQ 25, Row transitions, Surfaces, R11.15a, §12's Labels paragraph, UJ3-a, UJ3-c, UJ3-e, UJ3.2-a, UJ3.2-d–g.
+
 ## Fence → row map
 
 Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Where a row names a fence it is for provenance only and no row re-argues one; this map is the link. Letters `R8.1a`–`R8.1k` are the rows of the state-by-exit table in that document's [§8](prd-capture-mode.md#8-deferred-row-review-and-corrections), in the order they appear.
@@ -765,6 +779,7 @@ Which rows in [`prd-capture-mode.md`](prd-capture-mode.md) carry each fence. Whe
 - **F78** no mid-session sample-count change — R1.3, OQ 9, Traceability.
 - **F79** the on-screen trigger's label — R4.1, §12's Labels paragraph, Traceability.
 - **F80** a press while a row is saving — R4.3.
+- **F81** sample preview, re-take any, accept the set — R4.3, R4.4, R4.10, R4.13, R4.15, R4.19, R4.23, R4.27, R4.28, R7.2, R11.15a, M1, M11, OQ 25, Row transitions, Surfaces, §12's Labels paragraph, Traceability.
 - Retired under F46, never reused: R4.25, R7.4, R7.6, R7.10, R8.11, R10.2, R11.1, R11.2, R11.4, R11.9.
 
 ## Rejected findings

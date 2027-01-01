@@ -40,6 +40,11 @@ class SwiftImportTests(unittest.TestCase):
         self.plant("SpectroUI", "import SwiftUI\nimport SpectroCore\nimport SystemSeams\n")
         self.assertEqual(self.check(), [])
 
+    def test_ui_coretext_and_test_target_pass(self):
+        self.plant("SpectroUI", "import CoreText\n")
+        self.plant("SpectroUITests", "import SpectroUI\nimport Testing\n")
+        self.assertEqual(self.check(), [])
+
     def test_direct_undeclared_import_fails(self):
         self.plant("SystemSeams", "import SpectroUI\n")
         self.assertTrue(any("DIRECT" in e and "SpectroUI" in e for e in self.check()))

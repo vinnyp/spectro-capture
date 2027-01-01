@@ -91,7 +91,7 @@ This section outlines the primary user journeys for SpectroCapture. Additional j
 1. Import the inventory CSV
 2. Map identifier + metadata columns
 3. The queue opens on row 1
-4. Scan 1–5 samples, haptic buzz confirms where available, row auto-advances
+4. Scan 1–5 samples, haptic buzz confirms where available; check them, save, and the row advances
 5. Repeat heads-down to the end
 6. Collection is browsable, exportable, plotted. Target pace: limited by the device's scan cycle, not by the UI.
 
@@ -158,7 +158,7 @@ This section outlines the primary user journeys for SpectroCapture. Additional j
 | P0  | Tile calibration with due-prompts                                         | U3     | Prompted before a session, not mid-queue                                            |
 | P0  | CSV inventory import with column mapping                                  | U1     | The inventory-first wedge                                                           |
 | P0  | Nix Toolkit export import, readings included                              | U1, J7 | Bring a Toolkit collection over without re-scanning; each color arrives measured and marked imported (2026-09-26) |
-| P0  | Queued bulk scan, 1–5 samples averaged                                    | U1     | Heads-down; haptic confirm where available; row auto-advance                        |
+| P0  | Queued bulk scan, 1–5 samples averaged                                    | U1     | Heads-down; haptic confirm where available; row advances on save                       |
 | P0  | Inline scan-failure handling                                              | U1     | Retry / skip / flag-row for light, battery, temperature errors                      |
 | P0  | Collections + version history                                             | U5     | Corrections never destroy data                                                      |
 | P0  | CSV export, spectral + derived spaces                                     | U6     | Lab/XYZ/LCh/Luv/sRGB/HSL; sRGB/HSL flagged as gamut-clipped                         |

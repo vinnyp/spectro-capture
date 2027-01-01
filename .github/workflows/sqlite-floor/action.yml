@@ -1,0 +1,28 @@
+name: SQLite floor reader
+description: Build a checksum-verified SQLite 3.43.2 CLI for file-format tests.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+      run: |
+        set -eu
+        floor_dir=$(mktemp -d "${TMPDIR:-/tmp}/spectro-sqlite-floor.XXXXXX")
+        test -n "$floor_dir"
+        curl --fail --location --retry 3 https://www.sqlite.org/2023/sqlite-amalgamation-3430200.zip -o "$floor_dir/sqlite.zip"
+        python3 - "$floor_dir/sqlite.zip" <<'PYVERIFY'
+        import hashlib, pathlib, sys
+        actual = hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
+        assert actual == "a17ac8792f57266847d57651c5259001d1e4e4b46be96ec0d985c953925b2a1c", actual
+        PYVERIFY
+        unzip -q "$floor_dir/sqlite.zip" -d "$floor_dir"
+        # sqlite.org/releaselog/3_43_2.html publishes this SHA3-256 of sqlite3.c.
+        python3 - "$floor_dir/sqlite-amalgamation-3430200/sqlite3.c" <<'PYVERIFY'
+        import hashlib, pathlib, sys
+        actual = hashlib.sha3_256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
+        assert actual == "e17a3dc69330bd109256fb5a6e2b3ce8fbec48892a800389eb7c0f8856703161", actual
+        PYVERIFY
+        cc -O2 "$floor_dir/sqlite-amalgamation-3430200/shell.c" "$floor_dir/sqlite-amalgamation-3430200/sqlite3.c" -o "$floor_dir/sqlite3" -ldl -lpthread -lm
+        "$floor_dir/sqlite3" --version
+        echo "SQLITE_FLOOR_BIN=$floor_dir/sqlite3" >> "$GITHUB_ENV"

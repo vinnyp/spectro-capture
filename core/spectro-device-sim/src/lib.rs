@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Consecutive samples of one plainly synthetic color.
+pub const DEMO_SCANS_PER_COLOR: u64 = 3;
 /// Provisional dogfood pacing; replace only when the hardware timing question closes.
 pub const DEMO_SCAN_CYCLE: Duration = Duration::from_millis(1500);
 pub const DEMO_PICKER_NAME: &str = "Demo Device (simulated — no instrument)";
@@ -41,11 +43,19 @@ pub fn synthetic_result(state: &DeviceState, index: u64) -> Measurement {
     let reflectances = (0..31)
         .map(|i| {
             let wavelength = 400.0 + f64::from(i) * 10.0;
-            match index % 3 {
-                0 => 0.5,
-                1 => 0.01 + 0.98 * (-0.5 * ((wavelength - 530.0) / 18.0).powi(2)).exp(),
-                _ => 0.08 + 0.7 / (1.0 + (-(wavelength - 590.0) / 25.0).exp()),
-            }
+            let peak =
+                |center: f64, width: f64| (-0.5 * ((wavelength - center) / width).powi(2)).exp();
+            let base = match (index / DEMO_SCANS_PER_COLOR) % 8 {
+                0 => 0.45,
+                1 => 0.12 + 0.65 * peak(440., 40.),
+                2 => 0.24 + 0.40 * peak(490., 40.),
+                3 => 0.18 + 0.45 * peak(540., 45.),
+                4 => 0.16 + 0.65 / (1. + (-(wavelength - 530.) / 20.).exp()),
+                5 => 0.10 + 0.70 / (1. + (-(wavelength - 610.) / 20.).exp()),
+                6 => 0.12 + 0.55 * (peak(420., 35.) + peak(680., 45.)),
+                _ => 0.01 + 0.98 * peak(530., 18.),
+            };
+            base + (index % DEMO_SCANS_PER_COLOR) as f64 * 0.0002 - 0.0002
         })
         .collect::<Vec<_>>();
     Measurement {

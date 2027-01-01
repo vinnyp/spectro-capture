@@ -83,6 +83,7 @@ jobs:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/workflows/sqlite-floor
       - name: Build and run Rust tests on the build OS
         working-directory: core
         run: |
@@ -110,7 +111,9 @@ jobs:
               raise SystemExit('no test executables')
           PY
           scripts/check-vendor-symbols "$RUNNER_TEMP/rust-tests"
-          tar -czf "$RUNNER_TEMP/rust-tests.tgz" -C "$RUNNER_TEMP" rust-tests
+          mkdir "$RUNNER_TEMP/sqlite-floor"
+          cp "$SQLITE_FLOOR_BIN" "$RUNNER_TEMP/sqlite-floor/sqlite3"
+          tar -czf "$RUNNER_TEMP/rust-tests.tgz" -C "$RUNNER_TEMP" rust-tests sqlite-floor
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-mac-tests
@@ -128,6 +131,8 @@ jobs:
           name: rust-mac-tests
       - run: tar -xzf rust-tests.tgz
       - run: |
+          export SQLITE_FLOOR_BIN="$PWD/sqlite-floor/sqlite3"
+          test -x "$SQLITE_FLOOR_BIN"
           scripts/run-tests-counted rust -- bash -euo pipefail -c '
             shopt -s nullglob
             tests=(rust-tests/*)

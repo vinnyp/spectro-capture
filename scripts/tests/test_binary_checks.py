@@ -34,7 +34,13 @@ class BinaryChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "ordinary-name"
             binary.write_bytes(b"\xcf\xfa\xed\xfe" + b"fixture")
-            for symbol, expected in (("_unix Phoenix", 0), ("$s9NixDevice0aB0C", 1)):
+            for symbol, expected in (
+                ("_unix Phoenix", 0), ("t _unixDeviceCharacteristics", 0), ("unixDeviceCharacteristics", 0),
+                ("$s9NixDevice0aB0C", 1), ("_MenuNixDevice", 1), ("_unixDevice _nixDevice", 1),
+                ("_wrap_unixNixDevice", 1), ("_nixuniversal_scan", 1),
+                # Our own sample list belongs in the test host; only the Release check forbids it.
+                ("_$s14SpectroCapture10SampleListO", 0),
+            ):
                 result = self.invoke("check-vendor-symbols", temp, symbols=symbol)
                 self.assertEqual(result.returncode, expected, result.stderr)
             self.assertNotEqual(self.invoke("check-vendor-symbols", temp, status=2).returncode, 0)

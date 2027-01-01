@@ -19,7 +19,7 @@ The app keeps everything in one SQLite file that belongs to the user. This forma
 ### 1. SQLite itself
 
 - **The app ships its own SQLite,** bundled through `rusqlite` and pinned. It never uses the macOS system library, which did not issue a full flush in the spike. The version is never older than 3.55.0: 3.43.2 left some deleted text behind in the review's fuzz test even with `secure_delete` on. That fuzz test runs in CI.
-- **Settings on the writer connection:** WAL, `synchronous=FULL`, `fullfsync=ON`, `checkpoint_fullfsync=ON`, `secure_delete=ON`, `temp_store=MEMORY`, `foreign_keys=ON`, `trusted_schema=OFF`, automatic checkpoints off. They are read back at every open, and the file does not open for writing if one is wrong.
+- **Settings on the writer connection:** WAL, `synchronous=FULL`, `fullfsync=ON`, `checkpoint_fullfsync=ON`, `secure_delete=ON`, `temp_store=MEMORY`, `foreign_keys=ON`, `recursive_triggers=ON`, `trusted_schema=OFF`, automatic checkpoints off. They are read back at every open, and the file does not open for writing if one is wrong.
 - **Lowest reader version (`SQLITE_READER_FLOOR`): 3.43.2,** the version reported for macOS 15.0. The owner ratified this value with this ADR. The schema uses only features that version reads: `STRICT` tables, ordinary and partial indexes, and triggers. It uses no generated columns, full-text tables or app-defined functions.
 - **`ANALYZE` and `PRAGMA optimize` are banned** by a CI check, because the statistics they store can keep deleted text.
 - **Connections:** one writer, two readers for browsing, and a separate reader for each export or Save a copy.
@@ -51,7 +51,7 @@ The full table definitions are reviewed before any release writes a user's file.
 - **A measurement is written once.** Triggers refuse a change to measured columns in `reading`, `reading_value`, `sample`, `sample_value` and `payload`, and refuse deleting a single reading. Deleting an item still removes everything under it.
 - **At most one current reading per item,** enforced by a partial unique index. Replacing it takes one transaction: clear the old mark, then insert the new reading.
 - **The canonical value is the current reading that is not quarantined.** The format notes say so, so an outside reader does not take a damaged value as good.
-- `INSERT OR REPLACE` is banned by a CI check, because it can silently delete the reading it replaces.
+- Every form of `OR REPLACE` and `REPLACE INTO` is banned by a CI check, because it can silently delete the row it replaces. SQLite skips delete triggers for it unless `recursive_triggers` is on, so the writer turns that on too.
 - Each reading stores its predecessor. Sequence is unique within an item and breaks ties between equal record times.
 - The Toolkit duplicate rule (Import R6.8f) is checked in code, because restores and salvaged readings are exempt from it.
 - **At open,** the app checks that every index and trigger is present. SQLite's integrity check does not.

@@ -280,7 +280,7 @@ fn spectra_are_validated_and_demo_sequence_repeats() {
     );
     let (d, c, s) = setup();
     let mut results = Vec::new();
-    for op in 2..6 {
+    for op in 2..=26 {
         d.measure(ConnectionId(1), OperationId(op)).unwrap();
         c.advance(DEMO_SCAN_CYCLE);
         let EventKind::Measured(result) = s.0.lock().unwrap().remove(0).kind else {
@@ -296,7 +296,7 @@ fn spectra_are_validated_and_demo_sequence_repeats() {
     }
     assert_ne!(results[0], results[1]);
     assert_ne!(results[1], results[2]);
-    assert_eq!(results[0], results[3]);
+    assert_eq!(results[0], results[24]);
     assert!(
         results
             .iter()
