@@ -53,6 +53,14 @@ struct CaptureSwatchTable: View {
     }
 }
 
+/// Holds the focus itself, so a click in the table does not redraw the layout mid-click.
+struct TableFocusRing: ViewModifier {
+    @FocusState private var focused: Bool
+    func body(content: Content) -> some View {
+        content.focused($focused).focusEffectDisabled().designFocusRing(focused)
+    }
+}
+
 private struct CaptureChipCell: View {
     let row: CaptureRow
     let display: DisplayGamut?

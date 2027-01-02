@@ -44,8 +44,11 @@ final class LiveSeamTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 20), .completed)
         element(app, "row.SC-001").click()
+        // One click both selects the row and takes the focus from scanning.
+        wait(app.outlines["swatch-table"].outlineRows.element(boundBy: 0), "selected == true")
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(element(app, "capture-focus-notice").waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(element(app, "counter").label, "sample 1 of 3")
         element(app, "recent.1").click()
         app.typeKey(.return, modifierFlags: [])
         counter(app, "sample 2 of 3")

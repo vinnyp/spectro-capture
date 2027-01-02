@@ -57,6 +57,19 @@ import Testing
         #expect(h.find("capture-focus-notice") == nil)
     }
 
+    /// Pressing the mouse in the table moves the focus there before the button comes up.
+    @Test func losingFocusDoesNotMoveTheTableUnderThePointer() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let h = host(f); defer { h.close() }; await h.settleAsync()
+        let table = try #require(h.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        #expect(h.window.firstResponder is CaptureKeyTarget.Probe)
+        let before = table.convert(table.rect(ofRow: 2), to: nil)
+        h.window.makeFirstResponder(table)
+        await h.settleAsync()
+        #expect(h.find("capture-focus-notice") != nil)
+        #expect(table.convert(table.rect(ofRow: 2), to: nil) == before)
+    }
+
     @Test func recentSelectsScrollsAndReturnsFocus() async throws {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready(count: 100); f.capturing()
         f.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 90))

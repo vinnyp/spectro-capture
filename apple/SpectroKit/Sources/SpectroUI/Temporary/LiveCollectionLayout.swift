@@ -6,7 +6,6 @@ struct LiveCollectionLayout: View {
     let display: DisplayGamut?
     @State private var focus = CaptureFocus()
     @State private var showsSetAside = false
-    @FocusState private var tableFocused: Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -65,15 +64,12 @@ struct LiveCollectionLayout: View {
                     }.designText("label")
                 }
             }
-            if !focus.focused {
-                Text(TemporaryCopy.captureFocusRequired).designText("label")
-                    .accessibilityIdentifier("capture-focus-notice")
-            }
+            CaptureFocusNotice(focus: focus)
             if model.confirmation != nil { CaptureConfirmation(model: model) }
             else if model.paused { PausedNotice(model: model) }
             else if model.scanAvailable, let row = model.currentRow {
                 tag(row).overlay(alignment: .bottomTrailing) {
-                    CaptureControls(model: model, focused: focus.focused, focusCapture: focus.focusCapture, showsManagement: false)
+                    FocusedCaptureControls(model: model, focus: focus)
                         .fixedSize().padding(.leading, 8).background(DesignTokens.color("sage", scheme))
                 }
                 SampleStrip(samples: model.samples, simulated: model.demoInUse, display: display,
@@ -178,7 +174,7 @@ struct LiveCollectionLayout: View {
                 selection: Binding(get: { model.selection }, set: { model.selectRow($0) }),
                 scrollTo: model.selection, followsCurrent: model.state.isCapturing,
                 savedRevision: model.savedRevision, scrollRevision: model.scrollRevision)
-                .focused($tableFocused).focusEffectDisabled().designFocusRing(tableFocused)
+                .modifier(TableFocusRing())
         }
     }
 
@@ -189,5 +185,25 @@ struct LiveCollectionLayout: View {
     private var position: String {
         let index = model.rows.firstIndex { $0.id == model.currentRowID }.map { $0 + 1 } ?? 0
         return "row \(index) of \(model.rows.count)"
+    }
+}
+
+// The views below read the focus themselves. Were the layout to read it, a click in
+// the table would redraw the table halfway through the click and lose the selection.
+private struct CaptureFocusNotice: View {
+    let focus: CaptureFocus
+    var body: some View {
+        // Always takes its space, so the table does not move under the pointer.
+        Text(TemporaryCopy.captureFocusRequired).designText("label")
+            .accessibilityIdentifier("capture-focus-notice")
+            .opacity(focus.focused ? 0 : 1).accessibilityHidden(focus.focused)
+    }
+}
+
+private struct FocusedCaptureControls: View {
+    let model: CaptureModel
+    let focus: CaptureFocus
+    var body: some View {
+        CaptureControls(model: model, focused: focus.focused, focusCapture: focus.focusCapture, showsManagement: false)
     }
 }

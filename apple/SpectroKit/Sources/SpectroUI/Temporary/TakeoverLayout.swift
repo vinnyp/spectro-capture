@@ -5,7 +5,6 @@ struct TakeoverLayout: View {
     let display: DisplayGamut?
     @State private var focus = CaptureFocus()
     @State private var visiting = false
-    @FocusState private var tableFocused: Bool
     @Environment(\.colorScheme) private var scheme
 
     private var takeover: Bool { model.state.isCapturing && !(model.paused && visiting) }
@@ -75,7 +74,7 @@ struct TakeoverLayout: View {
                             selection: Binding(get: { model.selection }, set: { model.selectRow($0) }),
                             scrollTo: model.selection, followsCurrent: model.state.isCapturing,
                             savedRevision: model.savedRevision, scrollRevision: model.scrollRevision)
-                            .focused($tableFocused).focusEffectDisabled().designFocusRing(tableFocused)
+                            .modifier(TableFocusRing())
                     }
                 }
             }
