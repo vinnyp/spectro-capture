@@ -431,41 +431,50 @@ extension GuidedScriptTests {
         #expect(!guide.returning)
     }
 
-    @Test func anUnendedSessionLeavesAbandonAvailable() async throws {
+    @Test func anEndingDeadlineAlwaysOffersReturn() async throws {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
-        let wake = GuideDeadline()
-        let guide = prepared(f, wait: { try await wake.wait() })
+        let wake = GuideDeadline(), recording = GuideDeadline()
+        let guide = prepared(f, wait: { try await wake.wait() }, recorderWait: { try await recording.wait() })
         f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
         guide.abandon()
         wake.release()
         let deadline = ContinuousClock.now + .seconds(300)
-        while guide.message != "The session could not be ended. Try Abandon again.", ContinuousClock.now < deadline {
-            await Task.yield()
-        }
-        #expect(!guide.returning && guide.active)
-        #expect(guide.message == "The session could not be ended. Try Abandon again.")
-        guide.abandon()
-        #expect(f.engine.commands == [.end, .end])
+        while guide.message != "Saving the run…", ContinuousClock.now < deadline { await Task.yield() }
+        recording.release()
+        while !guide.returning, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(guide.returning && !guide.active)
+        #expect(f.engine.commands == [.end])
     }
 
-    @Test func aRunOwnsItsLayoutUntilTheOwnerGoesBack() {
+    @Test func aRunOwnsItsLayoutUntilTheOwnerGoesBack() throws {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
         let guide = prepared(f)
         #expect(guide.layoutVersion(fallback: .liveCollection) == .takeover)
+        var write: UInt64?
+        f.engine.record = { number, _ in write = number }
+        guide.abandon()
+        #expect(!guide.returning)
+        #expect(guide.layoutVersion(fallback: .liveCollection) == .takeover)
+        f.model.consume(.interactionsAnswered(number: try #require(write), refusal: nil))
+        #expect(guide.returning)
+        #expect(guide.layoutVersion(fallback: .liveCollection) == .takeover)
+        guide.goBack()
+        #expect(guide.layoutVersion(fallback: .liveCollection) == .liveCollection)
     }
 }
 #endif
 
 #if DEBUG
 extension GuidedScriptTests {
-    @Test func aFailedRunSaveCanBeRetriedWithoutFinishingEarly() async throws {
+    @Test(arguments: [false, true]) func aFailedRunSaveCanBeRetriedWithoutFinishingEarly(_ lateAnswer: Bool) async throws {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
         let wake = GuideDeadline()
         let guide = prepared(f, recorderWait: { try await wake.wait() })
-        var saved = false, batches: [[Interaction]] = []
+        var saved = false, batches: [[Interaction]] = [], pending: UInt64 = 0
         f.engine.record = { number, entries in
             batches.append(entries)
-            f.model.consume(.interactionsAnswered(number: number, refusal: saved ? nil : .store))
+            pending = number
+            if !lateAnswer || saved { f.model.consume(.interactionsAnswered(number: number, refusal: saved ? nil : .store)) }
         }
         func aside(_ id: Int64, settled: Bool = false) -> SetAsideRow {
             SetAsideRow(itemId: id, code: String(format: "SC-%03d", id), name: nil,
@@ -500,9 +509,12 @@ extension GuidedScriptTests {
         #expect(guide.finished.isEmpty)
         #expect(guide.message == "Run not saved. Try saving again, or repeat this run.")
         let retained = try #require(batches.last)
-        saved = true; guide.saveRun()
+        saved = true
+        if lateAnswer { f.model.consume(.interactionsAnswered(number: pending, refusal: nil)) }
+        else { guide.saveRun() }
         #expect(guide.finished == [1] && !guide.saveFailed)
-        #expect(batches.last?.count == retained.count)
+        if !lateAnswer { #expect(batches.last?.count == retained.count) }
+        else { #expect(batches.flatMap { $0 }.filter { $0.kind == "run_finished" }.count == 1) }
         #expect(batches.last?.last?.kind == "run_finished")
     }
 }
@@ -530,8 +542,8 @@ extension GuidedScriptTests {
         f.model.consume(.halted(cause: .fileMoved))
         f.engine.record = { number, _ in f.model.consume(.interactionsAnswered(number: number, refusal: nil)) }
         guide.abandon()
-        f.model.consume(.commandAnswered(number: f.engine.commandNumbers.last!, rejection: .sessionHalted))
-        f.model.consume(.commandRejected(reason: .sessionHalted))
+        f.model.consume(.commandAnswered(number: f.engine.commandNumbers.last!, rejection: .needsReopen))
+        f.model.consume(.commandRejected(reason: .needsReopen))
         #expect(guide.returning && !guide.active && !guide.saveFailed)
     }
 
@@ -651,12 +663,104 @@ extension GuidedScriptTests {
         f.engine.record = { number, _ in f.model.consume(.interactionsAnswered(number: number, refusal: nil)) }
         guide.abandon(); wake.release()
         let limit = ContinuousClock.now + .seconds(300)
-        while guide.message != "The session could not be ended. Try Abandon again.", ContinuousClock.now < limit { await Task.yield() }
-        try #require(guide.message == "The session could not be ended. Try Abandon again.")
-        f.model.consume(.commandAnswered(number: f.engine.commandNumbers.last!, rejection: .sessionHalted))
-        f.model.consume(.commandRejected(reason: .sessionHalted))
+        while guide.message != "Saving the run…", ContinuousClock.now < limit { await Task.yield() }
+        try #require(guide.message == "Saving the run…")
+        f.model.consume(.commandAnswered(number: f.engine.commandNumbers.last!, rejection: .needsReopen))
+        f.model.consume(.commandRejected(reason: .needsReopen))
         f.model.consume(.halted(cause: .fileMoved))
         #expect(guide.returning && !guide.saveFailed)
     }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    @Test func acceptedEndSnapshotNeverSendsAnotherEnd() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        guide.abandon()
+        f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: false))
+        #expect(f.engine.commands == [.end])
+    }
+
+    @Test(arguments: [false, true]) func failedEndWritesWithoutPausing(_ needsReopen: Bool) {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        var written = 0
+        f.engine.record = { number, entries in
+            written += entries.count
+            f.model.consume(.interactionsAnswered(number: number, refusal: nil))
+        }
+        guide.abandon()
+        let sounds = f.cues.records.count, announcements = f.announcements.records.count
+        f.model.consume(.commandAnswered(number: 1, rejection: needsReopen ? .needsReopen : nil))
+        f.model.consume(.commandRejected(reason: needsReopen ? .needsReopen : .endNotSaved))
+        #expect(guide.returning && written > 0 && !guide.saveFailed)
+        #expect(f.cues.records.count == sounds && f.announcements.records.count == announcements)
+        var quit = false
+        f.model.beforeQuit { quit = true }
+        #expect(quit && f.engine.commands == [.end])
+    }
+
+    @Test func lateRecordAnswerClearsSaveFailure() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let wake = GuideDeadline()
+        let guide = prepared(f, recorderWait: { try await wake.wait() })
+        var write: UInt64 = 0
+        f.engine.record = { number, _ in write = number }
+        guide.abandon(); wake.release()
+        let limit = ContinuousClock.now + .seconds(300)
+        while !guide.returning, ContinuousClock.now < limit { await Task.yield() }
+        try #require(guide.saveFailed)
+        f.model.consume(.interactionsAnswered(number: write, refusal: nil))
+        #expect(!guide.saveFailed && guide.message == "Run abandoned")
+    }
+    @Test func lateStartDuringSavingGetsANewEndingDeadline() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let ending = GuideDeadlines(), recording = GuideDeadlines()
+        let guide = prepared(f, wait: { try await ending.wait() }, recorderWait: { try await recording.wait() })
+        var write: UInt64 = 0
+        f.engine.record = { number, _ in write = number }
+        guide.abandon()
+        let limit = ContinuousClock.now + .seconds(300)
+        while await ending.count < 1, ContinuousClock.now < limit { await Task.yield() }
+        while await recording.count < 1, ContinuousClock.now < limit { await Task.yield() }
+        try #require(guide.message == "Saving the run…")
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        try #require(guide.message == "Ending the run…")
+        f.model.consume(.interactionsAnswered(number: write, refusal: nil))
+        #expect(f.engine.commands == [.end])
+        while await ending.count < 2, ContinuousClock.now < limit { await Task.yield() }
+        try #require(await ending.count == 2)
+        await ending.release(1)
+        while await recording.count < 2, ContinuousClock.now < limit { await Task.yield() }
+        try #require(await recording.count == 2)
+        await recording.release(1)
+        while !guide.returning, ContinuousClock.now < limit { await Task.yield() }
+        #expect(guide.returning)
+    }
+
+    @Test func quitAfterFailedEndWritesWithoutAPauseOrDeadline() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        f.model.end()
+        f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        let sounds = f.cues.records.count
+        f.model.consume(.commandRejected(reason: .endNotSaved))
+        #expect(f.cues.records.count == sounds + 1)
+        var written = 0, done = false
+        f.engine.record = { number, entries in
+            written += entries.count
+            f.model.consume(.interactionsAnswered(number: number, refusal: nil))
+        }
+        f.model.beforeQuit { done = true }
+        #expect(done && written > 0 && guide.active)
+        #expect(f.engine.commands == [.end])
+    }
+
 }
 #endif

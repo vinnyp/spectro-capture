@@ -36,9 +36,11 @@ extension CaptureEngineCalling {
     public var onConsumed: @MainActor (EngineEvent) -> Void = { _ in }
     public var actionStep: @MainActor () -> Int? = { nil }
     public var beforeQuit: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
+    private(set) var endFailed = false
+    var suppressEndFailure = false
     public var canRecordInteractions: Bool {
         // Between swatches a write could hold up the next save, and the core refuses it.
-        !waitingForAnswer && pendingCommands.isEmpty && (!state.isCapturing || paused)
+        !waitingForAnswer && pendingCommands.isEmpty && (!state.isCapturing || paused || endFailed)
     }
     func reserveCommandNumber() -> UInt64 {
         let number = nextCommand; nextCommand += 1; return number
@@ -290,6 +292,7 @@ extension CaptureEngineCalling {
     }
     public func openOther(_ url: URL) {
         guard state == .choosingPlace || isFileRefusal || state == .ready else { return }
+        endFailed = false
         path = url; creating = false; state = .opening; notice = nil
         do { try fileManager.createDirectory(at: support, withIntermediateDirectories: true) }
         catch { consume(.fileRefused(path: url.path, reason: .lockUnavailable)); return }
@@ -352,13 +355,14 @@ extension CaptureEngineCalling {
         onAction(value)
     }
     private var silentRejection: Rejection?
-    func endForRecording() { cancelConfirmation(); send(.end, reporting: false) }
+    func endForRecording() -> UInt64 { cancelConfirmation(); return send(.end, reporting: false) }
     func pauseForRecording() { send(.pause, reporting: false) }
-    private func send(_ command: CaptureCommand, reporting: Bool = true) {
+    @discardableResult private func send(_ command: CaptureCommand, reporting: Bool = true) -> UInt64 {
         let number = reserveCommandNumber()
         pendingCommands[number] = result(command)
         if !reporting { silentCommands.insert(number) }
         invoke { try engine.command(number: number, command: command) }
+        return number
     }
     /// A question on screen hides the swatch, so nothing scans or moves on behind it.
     private func rejectQuestion(_ action: CaptureCommand) -> Bool {
@@ -518,6 +522,7 @@ extension CaptureEngineCalling {
         switch event {
         case let .commandAnswered(number, rejection):
             guard let pending = pendingCommands.removeValue(forKey: number) else { break }
+            if pending.action == .end, rejection == .needsReopen { endFailed = true }
             if rejection == nil { shortcutNotice = nil }
             let answer = CaptureActionResult(action: pending.action, ignored: false,
                 reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection,
@@ -557,6 +562,7 @@ extension CaptureEngineCalling {
             announce(TemporaryCopy.ended)
 
         case let .fileReady(file, summaries):
+            endFailed = false
             path = URL(fileURLWithPath: file); collections = summaries
             #if DEBUG
             if !runFile { defaults.set(file, forKey: Self.rememberedPathKey) }
@@ -632,6 +638,7 @@ extension CaptureEngineCalling {
                 notice = readinessNotices.first { $0.id == id }
             } else if state == .blocked { state = .ready; notice = nil }
         case let .captureStarted(_, _, _, row, count):
+            endFailed = false
             waitingForAnswer = false
             currentRowID = row; needed = count; resetSamples()
             recents = []; endedEarly = false; paused = false; place = .queue; pausedDropped = 0; lockoutUntil = nil; cancelConfirmation()
@@ -647,6 +654,7 @@ extension CaptureEngineCalling {
         case let .commandRejected(reason) where silentRejection == reason:
             silentRejection = nil
         case let .triggerRejected(reason), let .commandRejected(reason):
+            if reason == .endNotSaved { endFailed = true; if suppressEndFailure { break } }
             cues.play(.pressRejected); announce(TemporaryCopy.rejected(reason))
         case let .sampleAccepted(row, index, color, count, total):
             guard row == currentRowID, index > 0, Int(index) <= samples.count else { break }

@@ -16,4 +16,14 @@ struct GuideDeadline: Sendable {
         try Task.checkCancellation()
     }
 }
+
+actor GuideDeadlines {
+    private var waits: [GuideDeadline] = []
+    var count: Int { waits.count }
+    func wait() async throws {
+        let wake = GuideDeadline(); waits.append(wake)
+        try await wake.wait()
+    }
+    func release(_ index: Int) { waits[index].release() }
+}
 #endif

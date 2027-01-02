@@ -62,6 +62,7 @@ struct Harness {
     events: mpsc::Receiver<EngineEvent>,
     clock: Arc<TestClock>,
     scheduled: mpsc::Receiver<Duration>,
+    #[cfg_attr(not(feature = "test-controls"), expect(dead_code))]
     cancels: mpsc::Receiver<()>,
     _dir: tempfile::TempDir,
 }

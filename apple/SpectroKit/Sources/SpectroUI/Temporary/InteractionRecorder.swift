@@ -11,6 +11,7 @@ import SpectroCore
     private let wait: @Sendable () async throws -> Void
     private let origin: ContinuousClock.Instant
     private let write: (UInt64, [Interaction]) throws -> Void
+    var saved: Bool { entries.isEmpty && pending == nil }
     private var pending: (number: UInt64, count: Int)?
     private var requested = false
     private var completions: [(Bool) -> Void] = []
@@ -68,7 +69,7 @@ import SpectroCore
     }
 
     private func pauseIfNeeded() {
-        guard pausing, !pausePending, model.state.isCapturing, !model.paused else { return }
+        guard pausing, !pausePending, model.state.isCapturing, !model.paused, !model.endFailed else { return }
         pausePending = true
         model.pauseForRecording()
     }
@@ -119,7 +120,7 @@ import SpectroCore
 
     private func complete() {
         deadline?.cancel(); deadline = nil
-        let callbacks = completions, saved = entries.isEmpty && pending == nil
+        let callbacks = completions, saved = saved
         completions = []; pausing = false; pausePending = false
         for done in callbacks { done(saved) }
     }

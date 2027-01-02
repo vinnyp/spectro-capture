@@ -30,15 +30,16 @@ import SwiftUI
     public private(set) var version: SeamVersion = .takeover
     private enum Phase {
         case idle, preparing, running
-        case ending(abandoned: Bool, pending: Bool)
-        case saving(abandoned: Bool), returned(abandoned: Bool), stalled(abandoned: Bool)
+        case ending(abandoned: Bool)
+        case saving(abandoned: Bool), returned(abandoned: Bool)
     }
     private var phase: Phase = .idle
+    private var endNumber: UInt64?
+    private var retryEnd = false
     public var active: Bool {
         switch phase { case .idle, .returned: false; default: true }
     }
     public var returning: Bool { if case .returned = phase { true } else { false } }
-    private var preparing: Bool { if case .preparing = phase { true } else { false } }
     private var ending: Bool {
         switch phase { case .ending, .saving: true; default: false }
     }
@@ -51,11 +52,11 @@ import SwiftUI
     public var instruction: String? {
         if let message, active { return message }
         if stranded { return "This run cannot be finished. Abandon it and start it again." }
-        if preparing { return "Preparing the run…" }
+        if case .preparing = phase { return "Preparing the run…" }
         return (1...18).contains(step) ? Self.instructions[step - 1] : nil
     }
     public private(set) var saveFailed = false
-    public var canStart: Bool { !active && !returning && !ending && model.canSwitchSeamVersion && !model.waitingForAnswer && model.state != .opening }
+    public var canStart: Bool { !active && !returning && model.canSwitchSeamVersion && !model.waitingForAnswer && model.state != .opening }
     private let model: CaptureModel
     private let home: URL
     private let now: () -> ContinuousClock.Instant
@@ -81,7 +82,7 @@ import SwiftUI
     deinit { endingDeadline?.cancel() }
 
     public func layoutVersion(fallback: SeamVersion) -> SeamVersion {
-        active || returning || ending ? version : fallback
+        active || returning ? version : fallback
     }
 
     public func start(_ number: Int) {
@@ -150,25 +151,22 @@ import SwiftUI
 
     private func consumed(_ event: EngineEvent) {
         recorder?.consumed(event)
+        if case let .returned(abandoned) = phase, saveFailed, recorder?.saved == true { returned(abandoned: abandoned, saved: true) }
         guard active else { return }
-        if case let .stalled(abandoned) = phase, model.state == .halted || model.state == .fatal {
-            phase = .ending(abandoned: abandoned, pending: true)
-            saveRun(); return
-        }
+        if case let .saving(abandoned) = phase, case .captureStarted = event { finish(abandoned: abandoned) }
         if ending {
-            guard case let .ending(abandoned, _) = phase else { return }
+            guard case .ending = phase else { return }
             switch event {
-            case let .commandAnswered(_, rejection):
-                if let rejection, rejection != .saving, model.state == .halted || model.state == .fatal { saveRun() }
+            case let .commandAnswered(number, rejection) where number == endNumber:
+                retryEnd = rejection == .saving || rejection == .starting
+                if rejection != nil, !retryEnd, model.state == .halted { saveRun(); return }
             case .rowSaved, .saveRefused, .captureStateChanged, .reviewListChanged, .captureStarted:
-                phase = .ending(abandoned: abandoned, pending: false)
-                continueEnding()
-            default:
-                continueEnding()
+                if retryEnd { endNumber = nil; retryEnd = false }
+            default: break
             }
-            return
+            continueEnding(); return
         }
-        if preparing {
+        if case .preparing = phase {
             switch event {
             case .fileReady:
                 let names = ["River mist", "Clay ember", "Orchard shade", "Paper moon", "Copper rain", "Winter reed",
@@ -198,7 +196,7 @@ import SwiftUI
 
     private func row(_ code: String) -> CaptureRow? { model.rows.first { $0.code == code } }
     private func advance() {
-        guard active, !preparing, !ending, (1...18).contains(step) else { return }
+        guard case .running = phase, (1...18).contains(step) else { return }
         // Recomputed each time: the next swatch can be reported before the last one's new state.
         stranded = (step == 4 && row("SC-002")?.state == .captured && row("SC-003")?.state == .setAside) ||
             (step == 14 && model.state == .finished && model.place != .review) ||
@@ -238,60 +236,46 @@ import SwiftUI
     }
 
     private func finish(abandoned: Bool) {
-        let outcome: Bool
-        if case let .stalled(previous) = phase { outcome = previous }
-        else {
-            outcome = abandoned
-            recorder?.append(kind: abandoned ? "run_abandoned" : "run_finished")
-        }
-        phase = .ending(abandoned: outcome, pending: false); message = "Ending the run…"
+        if !ending { recorder?.append(kind: abandoned ? "run_abandoned" : "run_finished") }
+        phase = .ending(abandoned: abandoned); message = "Ending the run…"
+        endNumber = nil; retryEnd = false; model.suppressEndFailure = true
         endingDeadline?.cancel()
         endingDeadline = Task { [weak self, wait] in
             do { try await wait() } catch { return }
-            guard let self, case let .ending(abandoned, _) = phase else { return }
-            if model.state == .halted || model.state == .fatal { saveRun() }
-            else {
-                phase = .stalled(abandoned: abandoned)
-                message = "The session could not be ended. Try Abandon again."
-            }
+            guard let self, case .ending = phase else { return }
+            saveRun()
         }
         continueEnding()
     }
 
     private func continueEnding() {
-        guard case let .ending(abandoned, pending) = phase else { return }
+        guard case .ending = phase else { return }
+        if model.endFailed { saveRun(); return }
         if model.state.isCapturing || model.state == .halted {
-            if !pending {
-                phase = .ending(abandoned: abandoned, pending: true)
-                model.endForRecording()
-            }
-            return
-        }
-        guard !model.waitingForAnswer, model.state != .opening else { return }
-        saveRun()
+            if endNumber == nil { endNumber = model.endForRecording() }
+        } else if !model.waitingForAnswer, model.state != .opening { saveRun() }
     }
 
     public func saveRun() {
         let abandoned: Bool
         switch phase {
-        case let .ending(value, _), let .returned(value): abandoned = value
+        case let .ending(value), let .returned(value): abandoned = value
         default: return
         }
         endingDeadline?.cancel(); endingDeadline = nil
         phase = .saving(abandoned: abandoned); saveFailed = false
         message = "Saving the run…"
         recorder?.drain { [weak self] saved in
-            guard let self else { return }
-            // A start requested before Abandon may deliver after the first drain.
-            if model.state.isCapturing || model.waitingForAnswer {
-                phase = .ending(abandoned: abandoned, pending: false)
-                continueEnding(); return
-            }
-            phase = .returned(abandoned: abandoned); saveFailed = !saved
-            if saved, !abandoned, let number { finished.insert(number) }
-            message = saved ? (abandoned ? "Run abandoned" : "Run finished") :
-                "Run not saved. Try saving again, or repeat this run."
+            guard let self, case .saving = phase else { return }
+            returned(abandoned: abandoned, saved: saved)
         }
+    }
+
+    private func returned(abandoned: Bool, saved: Bool) {
+        phase = .returned(abandoned: abandoned); saveFailed = !saved; model.suppressEndFailure = false
+        if saved, !abandoned, let number { finished.insert(number) }
+        message = saved ? (abandoned ? "Run abandoned" : "Run finished") :
+            "Run not saved. Try saving again, or repeat this run."
     }
 
     public func goBack() {

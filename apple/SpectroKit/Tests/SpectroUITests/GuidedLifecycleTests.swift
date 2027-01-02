@@ -10,6 +10,8 @@ import Testing
     let suite = "GuidedEnding.\(UUID())"
     let clock = TestClock()
     let time = ViewTime()
+    let cues = RecordingCuePlayer()
+    let recording = GuideDeadline()
     let stream: EngineStream
     let model: CaptureModel
     let guide: GuidedRun
@@ -18,9 +20,9 @@ import Testing
         let stream = EngineStream { [clock] in CaptureEngine.demoWithTestClock(listener: $0, clock: clock) }
         self.stream = stream
         model = CaptureModel(stream: stream, facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
-            cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(), home: root, support: root,
+            cues: cues, announcements: RecordingAnnouncer(), home: root, support: root,
             defaults: defaults, now: { [time] in time.now })
-        guide = GuidedRun(model: model, home: root, defaults: defaults, now: { [time] in time.now }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
+        guide = GuidedRun(model: model, home: root, defaults: defaults, now: { [time] in time.now }, wait: neverGuideDeadline, recorderWait: { [recording] in try await recording.wait() })
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     func until(_ predicate: () -> Bool) async throws {
@@ -68,6 +70,72 @@ import Testing
         f.guide.goBack()
         try await f.until { f.model.state == .ready && f.model.path == owner }
         #expect(f.model.notice == nil)
+    }
+
+    @Test(arguments: [false, true]) func movedRunFolderEndsOnceAndReturns(_ haltedSave: Bool) async throws {
+        let f = try GuidedEngineFixture(); defer { f.cleanup() }
+        f.model.choosePlace(f.root)
+        try await f.until { f.model.state == .ready }
+        let owner = try #require(f.model.path)
+        f.guide.start(1)
+        try await f.until { f.model.canStart }
+        f.model.start(); try await f.until { f.guide.step == 2 }
+        if haltedSave { for _ in 0..<3 { try await f.sample() } }
+        let folder = try #require(f.model.path).deletingLastPathComponent()
+        try FileManager.default.moveItem(at: folder, to: folder.appendingPathExtension("moved"))
+        if haltedSave {
+            var saveAnswered = false
+            let action = f.model.onAction
+            f.model.onAction = { press in
+                if case .save? = press.action, !press.ignored { saveAnswered = true }
+                action(press)
+            }
+            f.time.now += .milliseconds(500); f.model.saveAndContinue()
+            try await f.until { f.model.state == .halted && saveAnswered }
+        }
+        var answers = 0, failed = false
+        let consumed = f.model.onConsumed
+        f.model.onConsumed = { event in
+            if case .commandAnswered = event { answers += 1 }
+            if case .commandRejected(.endNotSaved) = event { failed = true }
+            consumed(event)
+        }
+        f.guide.abandon()
+        try await f.until { failed || f.guide.message == "Saving the run…" }
+        f.recording.release()
+        try await f.until { f.guide.returning }
+        #expect(answers == 1)
+        #expect(f.cues.records.filter { $0.cue == .pressRejected }.count <= 1)
+        f.guide.goBack()
+        try await f.until { f.model.state == .ready && f.model.path == owner }
+    }
+
+    @Test func lockedRunReturnsOnFirstAbandon() async throws {
+        let f = try GuidedEngineFixture(); defer { f.cleanup() }
+        f.model.choosePlace(f.root)
+        try await f.until { f.model.state == .ready }
+        let owner = try #require(f.model.path)
+        f.guide.start(1); try await f.until { f.model.canStart }
+        f.model.start(); try await f.until { f.guide.step == 2 }
+        let locker = Process(), input = Pipe(), output = Pipe()
+        locker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        locker.arguments = ["-u", "-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('BEGIN IMMEDIATE'); print('locked', flush=True); sys.stdin.read(); c.rollback()", try #require(f.model.path).path]
+        locker.standardInput = input; locker.standardOutput = output
+        try locker.run()
+        defer { try? input.fileHandleForWriting.close(); locker.waitUntilExit() }
+        #expect(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).contains("locked"))
+        var failed = false, answered = false
+        let consumed = f.model.onConsumed
+        f.model.onConsumed = { event in
+            if case .commandRejected(.endNotSaved) = event { failed = true }
+            if case .interactionsAnswered = event { answered = true }
+            consumed(event)
+        }
+        f.guide.abandon(); try await f.until { failed && answered }
+        f.recording.release(); try await f.until { f.guide.returning }
+        try input.fileHandleForWriting.close(); locker.waitUntilExit()
+        f.guide.goBack()
+        try await f.until { f.model.state == .ready && f.model.path == owner }
     }
 
     @Test func reopeningOnlySetAsideWorkStartsInReview() async throws {
