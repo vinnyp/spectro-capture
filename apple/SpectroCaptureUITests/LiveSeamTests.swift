@@ -18,11 +18,14 @@ final class LiveSeamTests: XCTestCase {
     @MainActor func testScanBrowsePauseReviewResumeAndEnd() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("seam-live-ui-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { attachFocusLog(root); try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { @MainActor in
+            self.attachFocusLog(root)
+            try? FileManager.default.removeItem(at: root)
+        }
         let app = XCUIApplication()
         app.launchEnvironment["SPECTRO_TEST_FOLDER"] = root.path
         app.launchEnvironment["SPECTRO_TEST_VERSION"] = "liveCollection"
-        app.launch(); defer { app.terminate() }
+        app.launch(); addTeardownBlock { @MainActor in app.terminate() }
         let use = element(app, "place.use")
         XCTAssertTrue(use.waitForExistence(timeout: 20)); use.click()
         let load = element(app, "test.load-list"); wait(load, "enabled == true"); load.click()

@@ -23,8 +23,11 @@ import Testing
         #expect(runs.allSatisfy { $0["complete"] as? Bool == true && $0["slips"] as? Int == 0 })
         let lookups = runs.compactMap { $0["lookups"] as? [String: [String: Any]] }
         for step in ["12", "18"] {
-            #expect(lookups[0][step]?["steps"] as? Int == lookups[1][step]?["steps"] as? Int)
+            #expect(lookups[0][step]?["steps"] as? Int == 1)
+            #expect(lookups[1][step]?["steps"] as? Int == 1)
         }
+        #expect(lookups[0]["8"]?["steps"] as? Int == 2) // Pause, then choose the recent scan.
+        #expect(lookups[1]["8"]?["steps"] as? Int == 1)
     }
 
     @Test(arguments: [1, 2]) func knownSlipsAreCountedAtTheirPressTime(_ number: Int) async throws {
@@ -37,6 +40,12 @@ import Testing
         #expect(runs.first?["slips"] as? Int == 3)
     }
 
+    @Test func scrollingAndSelectingAreTwoLookupInputs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("seam-scroll-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await journey(root: root, number: 2, scrollingLookup: true)
+    }
+
     private func tally(_ arguments: [String]) throws -> [String: Any] {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -46,11 +55,11 @@ import Testing
         let pipe = Pipe(); process.standardOutput = pipe
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-        #expect(process.terminationStatus == 0, "\(String(decoding: data, as: UTF8.self))")
+        #expect(process.terminationStatus == 1, "\(String(decoding: data, as: UTF8.self))")
         return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    private func journey(root: URL, number: Int, slips: Bool = false, remembered: Bool = false) async throws -> URL {
+    private func journey(root: URL, number: Int, slips: Bool = false, remembered: Bool = false, scrollingLookup: Bool = false) async throws -> URL {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let suite = "GuidedJourneyTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -92,7 +101,7 @@ import Testing
         }
         func sample() async throws {
             let count = model.accepted, scheduled = clock.scheduledTasks()
-            await draw(); try focusCapture()
+            await draw()
             // Send the actual key through both layouts' app-level monitor.
             try await host.key()
             try await until { model.state == .capturing(.scanning) && clock.scheduledTasks() >= scheduled + 2 }
@@ -102,8 +111,11 @@ import Testing
         }
         func save(_ nextStep: Int) async throws {
             time.now += .milliseconds(500)
+            let responder = host.window.firstResponder
             try await button("save")
             try await until { guide.step == nextStep }
+            await draw()
+            if nextStep != 16 { #expect(host.window.firstResponder === responder) }
             time.now += .milliseconds(500)
         }
         func scanSet(_ nextStep: Int) async throws {
@@ -123,7 +135,7 @@ import Testing
         try await sample(); try await button("skip"); try await until { guide.step == 6 }
         try await button("skip"); try await until { guide.step == 7 }
         try await sample(); try await sample()
-        await draw(); try focusCapture(); try await host.key("2", code: 19, modifiers: .command)
+        await draw(); try await host.key("2", code: 19, modifiers: .command)
         try await until { model.accepted == 1 }
         try await sample(); try await sample(); try await save(8)
         if version == .takeover { try await button("pause"); try await until { model.paused } }
@@ -132,7 +144,7 @@ import Testing
         #expect(!(host.window.firstResponder is NSButton))
         if slips {
             if version == .takeover {
-                try await button("takeover.back"); await draw(); try focusCapture()
+                try await button("takeover.back"); await draw()
             } else {
                 let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
                 host.window.makeFirstResponder(table)
@@ -144,13 +156,19 @@ import Testing
             try await button("capture.resume")
             try await until { !model.paused }
         }
+        if slips && version == .liveCollection { try focusCapture() } // The slip deliberately moved focus into the table.
         try await scanSet(10)
         try await sample(); try await button("flag"); try await until { guide.step == 11 }
         try await sample()
         // Looking it up early must not stop the same choice counting once it is asked for.
         if version == .liveCollection && !slips { try await recent("SC-006") }
         try await button("pause"); try await until { guide.step == 12 }
-        try await recent("SC-006"); try await until { guide.step == 13 }
+        if scrollingLookup {
+            if version == .takeover { try await button("takeover.show-collection") }
+            model.move("scroll", surface: "collection")
+            model.selectRow(try #require(model.rows.first { $0.code == "SC-006" }?.id))
+        } else { try await recent("SC-006") }
+        try await until { guide.step == 13 }
         if version == .takeover { try await button("takeover.back"); await draw() }
         if slips { try focusCapture(); try await host.key() }
         try await button("capture.resume"); try await until { !model.paused }
@@ -170,6 +188,11 @@ import Testing
         try await button("seam-run.back")
         try await until { remembered ? model.state == .ready && model.path == owner : model.state == .choosingPlace }
         let persisted = try tally([runFile.path])
+        if scrollingLookup {
+            let rows = try #require(persisted["runs"] as? [[String: Any]])
+            let lookups = try #require(rows[0]["lookups"] as? [String: [String: Any]])
+            #expect(lookups["12"]?["steps"] as? Int == 2)
+        }
         #expect((persisted["runs"] as? [[String: Any]])?.first?["complete"] as? Bool == true)
         #expect(defaults.string(forKey: CaptureModel.rememberedPathKey) == owner?.path)
         return runFile

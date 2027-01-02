@@ -5,12 +5,15 @@ final class TakeoverSeamTests: XCTestCase {
         continueAfterFailure = false
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("seam-ui-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { attachFocusLog(root); try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { @MainActor in
+            self.attachFocusLog(root)
+            try? FileManager.default.removeItem(at: root)
+        }
         let app = XCUIApplication()
         app.launchEnvironment["SPECTRO_TEST_FOLDER"] = root.path
         app.launchEnvironment["SPECTRO_TEST_VERSION"] = "takeover"
         app.launch()
-        defer { app.terminate() }
+        addTeardownBlock { @MainActor in app.terminate() }
         func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
         func wait(_ id: String) { XCTAssertTrue(element(id).waitForExistence(timeout: 20)) }
         func value(_ id: String, _ value: String) {

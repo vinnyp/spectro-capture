@@ -36,8 +36,14 @@ import SwiftUI
     private let defaults: UserDefaults
     public private(set) var message: String?
     public private(set) var number: Int?
-    public var instruction: String? { (1...18).contains(step) ? Self.instructions[step - 1] : nil }
-    public var canStart: Bool { !active && !returning && model.canSwitchSeamVersion && !model.waitingForAnswer && model.state != .opening }
+    public var instruction: String? {
+        if let message, active { return message }
+        if stranded { return "This run cannot be finished. Abandon it and start it again." }
+        if preparing { return "Preparing the run…" }
+        return (1...18).contains(step) ? Self.instructions[step - 1] : nil
+    }
+    public private(set) var saveFailed = false
+    public var canStart: Bool { !active && !returning && !ending && model.canSwitchSeamVersion && !model.waitingForAnswer && model.state != .opening }
     private let model: CaptureModel
     private let home: URL
     private let now: () -> ContinuousClock.Instant
@@ -48,11 +54,21 @@ import SwiftUI
     private var lookupSelection: Int64?
     private var previousSelection: Int64?
     private var ending = false
+    private var abandoned = false
+    private var stranded = false
+    private var terminalRecorded = false
+    private var endPending = false
+    private var draining = false
+    @ObservationIgnored private var endingDeadline: Task<Void, Never>?
 
     public init(model: CaptureModel, home: URL, defaults: UserDefaults,
                 now: @escaping () -> ContinuousClock.Instant = { .now }, date: @escaping () -> Date = Date.init) {
         self.model = model; self.home = home; self.defaults = defaults
         finished = Set(defaults.array(forKey: Self.finishedKey) as? [Int] ?? []); self.now = now; self.date = date
+    }
+
+    public func layoutVersion(fallback: SeamVersion) -> SeamVersion {
+        active || returning || ending ? version : fallback
     }
 
     public func start(_ number: Int) {
@@ -72,11 +88,16 @@ import SwiftUI
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             self.number = number; self.version = version; active = true; preparing = true
             message = nil; step = 0; ending = false; retaken = false
+            abandoned = false; stranded = false; terminalRecorded = false; saveFailed = false; endPending = false; draining = false
             let recorder = InteractionRecorder(model: model, version: version, now: now)
             self.recorder = recorder
             model.actionStep = { [weak self] in self?.step }
             model.onAction = { [weak self, weak recorder] press in
-                guard let self, let recorder, active, !ending else { return }
+                guard let self, let recorder, active else { return }
+                if ending {
+                    if case .end? = press.action, press.rejection != nil { endPending = false }
+                    return
+                }
                 recorder.append(kind: "press", action: press.action?.recordedAction ?? press.control, press: press)
                 if case .retake? = press.action, !press.ignored, press.rejection == nil, step == 7 { retaken = true }
             }
@@ -94,7 +115,7 @@ import SwiftUI
             model.beforeQuit = { [weak self, weak recorder] done in
                 guard let self, let recorder, active else { done(); return }
                 if model.state.isCapturing && !model.paused { model.pauseForRecording() }
-                recorder.drain(done)
+                recorder.drain { _ in done() }
             }
             model.createRunFile(in: folder)
         } catch { message = error.localizedDescription }
@@ -120,7 +141,13 @@ import SwiftUI
 
     private func consumed(_ event: EngineEvent) {
         recorder?.consumed(event)
-        guard active, !ending else { return }
+        guard active else { return }
+        if ending {
+            if case .commandAnswered(_, .saving) = event { return }
+            if case .captureStarted = event { endPending = false }
+            continueEnding()
+            return
+        }
         if preparing {
             switch event {
             case .fileReady:
@@ -132,7 +159,7 @@ import SwiftUI
             case .collectionLoaded:
                 preparing = false
                 recorder?.append(kind: "run_started", action: InteractionRecorder.marker)
-                beginStep(); model.connectDemo()
+                beginStep(); if model.device == .none { model.connectDemo() }
             default: break
             }
             return
@@ -141,7 +168,9 @@ import SwiftUI
     }
 
     private func beginStep() {
-        step += 1; lookupSelection = nil; previousSelection = model.selection
+        step += 1; lookupSelection = nil
+        if [8, 12, 18].contains(step) { model.clearSelection() }
+        previousSelection = model.selection
         recorder?.step = step
         recorder?.append(kind: "step_started", needed: needed(for: step, version: version))
         model.announceGuide("Step \(step) of 18. \(instruction ?? "")")
@@ -150,6 +179,10 @@ import SwiftUI
     private func row(_ code: String) -> CaptureRow? { model.rows.first { $0.code == code } }
     private func advance() {
         guard active, !preparing, !ending, (1...18).contains(step) else { return }
+        // Recomputed each time: the next swatch can be reported before the last one's new state.
+        stranded = (step == 7 && !retaken && row("SC-005")?.state == .captured) ||
+            (step == 5 && row("SC-003")?.state == .pending && model.currentRow?.code != "SC-003")
+        if stranded { return }
         let done: Bool
         switch step {
         case 1: done = model.state.isCapturing && model.currentRow?.code == "SC-001"
@@ -183,14 +216,46 @@ import SwiftUI
     }
 
     private func finish(abandoned: Bool) {
-        ending = true
-        recorder?.append(kind: abandoned ? "run_abandoned" : "run_finished")
-        if model.state.isCapturing || model.state == .halted { model.end() }
-        recorder?.drain { [weak self] in
+        ending = true; self.abandoned = abandoned; message = "Ending the run…"
+        if !terminalRecorded {
+            recorder?.append(kind: abandoned ? "run_abandoned" : "run_finished")
+            terminalRecorded = true
+        }
+        endingDeadline?.cancel()
+        let deadline = ContinuousClock.now + .seconds(5)
+        endingDeadline = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, active, ending, !draining else { return }
+            ending = false; endPending = false
+            message = "The session could not be ended. Try Abandon again."
+        }
+        continueEnding()
+    }
+
+    private func continueEnding() {
+        guard ending, !draining else { return }
+        if model.state.isCapturing || model.state == .halted {
+            if !endPending { endPending = true; model.end() }
+            return
+        }
+        guard !model.waitingForAnswer, model.state != .opening else { return }
+        endingDeadline?.cancel(); endingDeadline = nil
+        saveRun()
+    }
+
+    public func saveRun() {
+        guard ending, !draining else { return }
+        draining = true; returning = false; saveFailed = false
+        message = "Saving the run…"
+        recorder?.drain { [weak self] saved in
             guard let self else { return }
-            active = false; returning = true
-            if !abandoned, let number { finished.insert(number) }
-            message = abandoned ? "Run abandoned" : "Run finished"
+            draining = false
+            // A start requested before Abandon may deliver after the first drain.
+            if model.state.isCapturing || model.waitingForAnswer { continueEnding(); return }
+            active = false; returning = true; saveFailed = !saved
+            if saved, !abandoned, let number { finished.insert(number) }
+            message = saved ? (abandoned ? "Run abandoned" : "Run finished") :
+                "Run not saved. Try saving again, or repeat this run."
         }
     }
 
@@ -198,7 +263,7 @@ import SwiftUI
         guard returning else { return }
         model.onAction = { _ in }; model.onMove = { _ in }; model.onConsumed = { _ in }
         model.actionStep = { nil }; model.beforeQuit = { $0() }
-        recorder = nil; returning = false; message = nil; step = 0
+        recorder = nil; returning = false; ending = false; message = nil; step = 0
         model.returnFromRun()
     }
 }
@@ -209,13 +274,17 @@ public struct GuidedRunStrip: View {
     public var body: some View {
         HStack(spacing: 16) {
             if run.active, let instruction = run.instruction {
-                Text("Step \(run.step) of 18").designText("label")
+                if run.step > 0 { Text("Step \(run.step) of 18").designText("label") }
                 Text(instruction).designText("body")
                 Spacer()
                 Button("Abandon", action: run.abandon).buttonStyle(DesignButtonStyle())
                     .focusable(false).accessibilityIdentifier("seam-run.abandon")
             } else if let message = run.message {
                 Text(message).designText("body")
+                if run.saveFailed {
+                    Button("Try saving again", action: run.saveRun).buttonStyle(DesignButtonStyle())
+                        .focusable(false).accessibilityIdentifier("seam-run.save-again")
+                }
                 if run.returning {
                     Button("Go back to my file", action: run.goBack).buttonStyle(DesignButtonStyle())
                         .focusable(false).accessibilityIdentifier("seam-run.back")

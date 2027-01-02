@@ -112,7 +112,7 @@ struct ScanningArea: View {
     }
 
     private func focusCapture() {
-        if model.scanAvailable { focus.focusCapture() }
+        if model.state.isCapturing { focus.focusCapture() }
     }
     private func startButton(resume: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {

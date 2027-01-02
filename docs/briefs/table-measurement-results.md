@@ -1,6 +1,6 @@
 # SwiftUI Table measurement
 
-Status: figures not collected yet. Times run to the first display refresh after the changed cells drew, which can be one refresh away from what a person sees. No table decision has been made. No figure comes from an M1 MacBook Air.
+Status: figures not collected yet. Content changes wait for a cell draw and the next display-link timestamp. Selection and paging wait for the expected native table state and the next display-link timestamp; they do not verify that a cell drew. No table decision has been made. No figure comes from an M1 MacBook Air.
 
 ## Method
 
@@ -12,13 +12,13 @@ The table reuses the public `ColorChip`, `RowStateLabel` and design tokens. The 
 
 Each input has one warm-up followed by 100 measured repeats, or at least 20 when a minute has passed. JSON gives the count. Paging is not an input: after one warm-up pass, three passes each show every row and wait for a display boundary at each visible page. That gives about a thousand pages to count missed frames over. Elapsed runtime is included in JSON.
 
-The search, filter and sort times include the harness's own work on the 10,000 rows. JSON reports the median of that work separately, so it can be told apart from the table's.
+The search, filter and sort times include the harness's own work on the 10,000 rows. `inputWorkMedianMS` reports that work for content inputs and the native table call for selection and paging; `inputWork` names which. It is included in input latency. Each figure reports `warmUpMS`, and `firstFillMS` reports the first table fill.
 
-Input time uses the monotonic Core Animation clock. After changed code cells draw and the window flushes, the harness waits for a display-link timestamp after that draw. Native selection and scrolling also require the expected table state. A display-link timestamp identifies a display boundary rather than the arrival time of a timer callback. Sampling adds up to one refresh interval of error. This API cannot establish that the compositor presented the changed pixels, and occlusion or compositor deferral has no bounded error here. These figures must not be described as proven pixel-presentation latency.
+Input time uses the monotonic Core Animation clock. After changed code cells draw and the window flushes, the harness waits for a display-link timestamp after that draw. Native selection and scrolling instead require the expected table state and the next display-link timestamp; they do not wait for a drawing receipt. Each figure names its frame detection method. A display-link timestamp identifies a display boundary rather than the arrival time of a timer callback. Sampling adds up to one refresh interval of error. This API cannot establish that the compositor presented the changed pixels, and occlusion or compositor deferral has no bounded error here. These figures must not be described as proven pixel-presentation latency.
 
-Missed-frame share counts absent display-link intervals against represented frame slots. The main-thread observer records the longest continuous run-loop busy interval; operating-system scheduling can inflate it. Per-operation JSON contains raw times, median, nearest-rank 95th percentile, maximum, count, missed-frame share and longest busy interval. Metadata includes the machine, macOS version and build, refresh rate, configuration, seed and elapsed time. Each limit is reported as met or missed. Limit misses do not change the exit status; an invalid or incomplete measurement does.
+Missed-frame share counts absent display-link intervals against represented frame slots. The main-thread observer records the longest continuous run-loop busy interval; operating-system scheduling can inflate it. The run-wide longest interval starts with the first fill, includes warm-ups and transitions, and is never reset between figures. It alone decides the main-thread limit. On a timeout, JSON retains completed samples and reports the input, repeat index, native row count, generations, validity and longest block during that wait. Per-operation JSON contains raw times, median, nearest-rank 95th percentile, maximum, count, missed-frame share and longest busy interval. Metadata includes the machine, macOS version and build, refresh rate, configuration, seed and elapsed time. Each limit is reported as met or missed. Limit misses do not change the exit status; an invalid or incomplete measurement does.
 
-`SPECTRO_TABLE_SLOW=1` deliberately blocks the first table render in each changed generation for 125 ms. JSON records the number and minimum duration of injected delays. It measures the search keystroke only, and must report a missed limit. It is a harness check, not evidence about SwiftUI's normal performance.
+`SPECTRO_TABLE_SLOW=1` deliberately blocks the first table render in each changed generation for 125 ms. JSON records the number and minimum duration of injected delays. It measures search and one-row selection, advancing a generation for both so the render delay reaches both paths. It requires at least one injected delay per measured repeat, a fastest slowed sample of at least 125 ms, and a missed limit. It is a harness check, not evidence about SwiftUI's normal performance.
 
 Compile and run the fixture/statistics checks without building the app:
 
@@ -28,7 +28,7 @@ xcrun swiftc -O -D TABLE_MEASUREMENT_CHECKS -parse-as-library \
 /tmp/table-checks
 ```
 
-Build the test host in Release with the test-controls core. Give `xcodebuild` a scratch DerivedData directory. Run its executable with a fresh isolated output folder. The workflow builds once on `macos-latest`, then runs that same bundle there and on `macos-15`; JSON is uploaded even when measurement fails. It never downloads the vendor SDK.
+Build the test host in Release with the test-controls core. Give `xcodebuild` a scratch DerivedData directory. Run its executable with a fresh isolated output folder. The workflow builds once on `macos-latest`, then runs that same bundle there and on `macos-15`; JSON is uploaded even when measurement fails, and the job summary lists any figures collected before the failure. It never downloads the vendor SDK.
 
 ## Limits and figures still to collect
 

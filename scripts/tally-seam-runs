@@ -2,6 +2,7 @@
 """Count guided seam runs and compare their saved swatches, without writing sources."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -36,7 +37,7 @@ def read_file(filename):
 
 
 def empty_run(name, problem):
-    return dict(run=name, version=None, slips=0, lookups={}, other_presses=[],
+    return dict(run=name, version=None, slips=0, lookups={}, other_presses=[], unneeded_presses=[],
                 complete=False, problems=[problem])
 
 
@@ -92,6 +93,8 @@ def count_run(name, rows):
             slip = rejected and in_step and row["waiting"] == 1 and row["action"] in active["needed"]
             if slip:
                 result["slips"] += 1
+            elif kind == "press" and in_step and row["outcome"] == "accepted" and row["action"] not in active["needed"]:
+                result["unneeded_presses"].append(dict(row))
             elif rejected:
                 result["other_presses"].append(dict(row))
     missing = set(range(1, 19)) - (started & ended)
@@ -114,7 +117,13 @@ def read_runs(filename):
             if row["kind"] == "run_started" or not groups:
                 groups.append([])
             groups[-1].append(row)
-        return [count_run(f"{filename}#{index}", group) for index, group in enumerate(groups, 1)]
+        results = []
+        for index, group in enumerate(groups, 1):
+            result = count_run(f"{filename}#{index}", group)
+            record = [{key: row[key] for key in row.keys() if key not in ("id", "session_id")} for row in group]
+            result["record"] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+            results.append(result)
+        return results
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError) as error:
         return [empty_run(str(filename), str(error))]
 
@@ -151,6 +160,14 @@ def compare(a, b):
 
 def tally(files):
     runs = [run for filename in files for run in read_runs(filename)]
+    seen = set()
+    for run in runs:
+        record = run.pop("record", None)
+        if record in seen:
+            run["problems"].append("duplicate run")
+            run["complete"] = False
+        if record is not None:
+            seen.add(record)
     totals = {v: dict(runs=0, slips=0, steps=0, lookups={str(s): dict(steps=0, seconds=0) for s in LOOKUPS}) for v in VERSIONS}
     for run in runs:
         if not run["complete"]:
@@ -166,12 +183,13 @@ def tally(files):
                 total["steps"] += lookup["steps"]
     a, b = (totals[v] for v in VERSIONS)
     decision = dict(winner=None, reason="equal slips and steps")
-    if not a["runs"] or not b["runs"]:
-        decision["reason"] = "both versions need complete runs"
+    if a["runs"] != 3 or b["runs"] != 3:
+        decision["reason"] = f"no result: takeover {a['runs']} of 3, liveCollection {b['runs']} of 3"
     elif a["slips"] != b["slips"]:
         decision = dict(winner=VERSIONS[a["slips"] > b["slips"]], reason="fewer slips")
     elif a["steps"] != b["steps"]:
         decision = dict(winner=VERSIONS[a["steps"] > b["steps"]], reason="fewer steps across 12 and 18")
+    decision["margin"] = {v: dict(slips=totals[v]["slips"], steps=totals[v]["steps"]) for v in VERSIONS}
     return dict(participants=1, planned_runs_per_version=3, runs=runs, totals=totals, tie_break=decision)
 
 
@@ -188,21 +206,24 @@ def main():
     if not args.files and not args.compare:
         parser.error("provide FILE... or --compare A B")
     result = tally(args.files)
-    failed = any(not r["complete"] for r in result["runs"])
+    failed = any(not r["complete"] for r in result["runs"]) or (bool(args.files) and any(t["runs"] != 3 for t in result["totals"].values()))
     if args.compare:
         result["comparison"] = compare(*args.compare)
         failed |= not result["comparison"]["match"]
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print("participants=1; planned runs per version=3")
+        print("participants=1; planned runs per version=3; abandoned and unfinished runs are not counted")
         for run in result["runs"]:
-            print(f"{run['run']} {run['version']}: slips={run['slips']}; {lookup_text(run['lookups'])}; other rejected/ignored presses={len(run['other_presses'])}; complete={'yes' if run['complete'] else 'no'}" + ("; " + "; ".join(run["problems"]) if run["problems"] else ""))
+            print(f"{run['run']} {run['version']}: slips={run['slips']}; {lookup_text(run['lookups'])}; unneeded_presses={len(run['unneeded_presses'])}; other rejected/ignored presses={len(run['other_presses'])}; complete={'yes' if run['complete'] else 'no'}" + ("; " + "; ".join(run["problems"]) if run["problems"] else ""))
+            for press in run["unneeded_presses"]:
+                print(f"  unneeded_presses: step {press['step']} at {press['elapsed_ms']} ms: {press['action']} input={press['input']} surface={press['surface']}")
             for press in run["other_presses"]:
                 print(f"  step {press['step']} at {press['elapsed_ms']} ms: {press['action']} {press['outcome']} waiting={press['waiting']} input={press['input']} surface={press['surface']} reason={press['reason']}")
         for version, total in result["totals"].items():
             print(f"total {version}: runs={total['runs']} slips={total['slips']} steps(12+18)={total['steps']}; {lookup_text(total['lookups'])}")
         print(f"tie-break: {result['tie_break']['winner'] or 'tie / undecided'}; {result['tie_break']['reason']}")
+        print("decision margin: " + "; ".join(f"{v}: slips={m['slips']} steps={m['steps']}" for v, m in result["tie_break"]["margin"].items()))
         if args.compare:
             comparison = result["comparison"]
             print(f"compare {comparison['a']} {comparison['b']}: {'match' if comparison['match'] else 'different'}")

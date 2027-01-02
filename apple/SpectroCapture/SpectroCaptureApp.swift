@@ -21,7 +21,7 @@ struct SpectroCaptureApp: App {
 
     @ViewBuilder private var root: some View {
         #if DEBUG
-        CaptureRootView(model: application.model, version: version).guidedRun(run)
+        CaptureRootView(model: application.model, version: run.layoutVersion(fallback: version)).guidedRun(run)
         #else
         CaptureRootView(model: application.model, version: version)
         #endif
@@ -47,7 +47,6 @@ struct SpectroCaptureApp: App {
                     ForEach(1...6, id: \.self) { number in
                         Button {
                             run.start(number)
-                            version = run.version
                         } label: {
                             let name = "Run \(number) \(GuidedRun.versions[number - 1] == .takeover ? "A" : "B")"
                             if run.finished.contains(number) { Label(name, systemImage: "checkmark") }

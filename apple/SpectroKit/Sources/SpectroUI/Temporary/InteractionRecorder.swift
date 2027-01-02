@@ -13,7 +13,7 @@ import SpectroCore
     private let write: (UInt64, [Interaction]) throws -> Void
     private var pending: (number: UInt64, count: Int)?
     private var requested = false
-    private var completion: (() -> Void)?
+    private var completion: ((Bool) -> Void)?
     private var deadline: Task<Void, Never>?
     var step: Int?
     var session: Int64?
@@ -87,7 +87,7 @@ import SpectroCore
         }
     }
 
-    func drain(_ done: @escaping () -> Void) {
+    func drain(_ done: @escaping (Bool) -> Void) {
         completion = done
         deadline?.cancel()
         deadline = Task { [weak self, wait] in
@@ -99,7 +99,7 @@ import SpectroCore
 
     private func complete() {
         deadline?.cancel(); deadline = nil
-        let done = completion; completion = nil; done?()
+        let done = completion; completion = nil; done?(entries.isEmpty && pending == nil)
     }
 }
 

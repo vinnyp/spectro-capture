@@ -33,6 +33,10 @@ class CountedTests(unittest.TestCase):
         self.assertEqual(self.run_output("swift", whole), 0)
         self.assertNotEqual(self.run_output("swift", whole + "\n\u25c7 Test run started."), 0)
 
+    def test_failed_run_overrides_a_passing_summary(self):
+        text = XCTEST + "\n" + SWIFT + "\nTest run with 2 tests failed after 1 second."
+        self.assertNotEqual(self.run_output("swift", text), 0)
+
     def test_rust_summaries(self):
         self.assertEqual(self.run_output("rust", "test result: ok. 3 passed; 0 failed; 0 ignored"), 0)
         self.assertNotEqual(self.run_output("rust", "test result: ok. 0 passed; 0 failed"), 0)

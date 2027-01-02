@@ -39,6 +39,29 @@ private struct MeasurementSummary: Codable {
     }
 }
 
+private struct MeasurementBlocks {
+    var longest = 0.0
+    var figure = 0.0
+    var wait = 0.0
+    mutating func record(_ seconds: Double) {
+        longest = max(longest, seconds); figure = max(figure, seconds); wait = max(wait, seconds)
+    }
+    mutating func resetFigure() { figure = 0 }
+    mutating func resetWait() { wait = 0 }
+}
+
+private enum MeasurementFrame { case ready, waiting, timedOut }
+
+private func measurementFrame(timestamp: Double, callback: Double, drawn: Double, deadline: Double,
+                              valid: Bool, painted: Bool) -> MeasurementFrame {
+    if timestamp <= deadline && valid && painted && timestamp > drawn { return .ready }
+    return callback > deadline ? .timedOut : .waiting
+}
+
+private func slowedRunVerified(delays: Int, repeats: Int, samples: [Double]) -> Bool {
+    repeats > 0 && delays >= repeats && (samples.min() ?? 0) >= 125
+}
+
 #if TABLE_MEASUREMENT_CHECKS
 @main
 private enum MeasurementChecks {
@@ -54,6 +77,14 @@ private enum MeasurementChecks {
         let summary = MeasurementSummary((1...100).map(Double.init), limit: 94)
         check(summary.count == 100 && summary.medianMS == 50.5 && summary.percentile95MS == 95 && summary.maximumMS == 100 && !summary.met, "nearest-rank percentile and limit")
         check(!MeasurementSummary(Array(repeating: 150, count: 100), limit: 100).met, "slowed measurements miss")
+        var blocks = MeasurementBlocks()
+        blocks.record(1.5); blocks.resetFigure(); blocks.resetWait(); blocks.record(0.2)
+        check(blocks.longest == 1.5 && blocks.figure == 0.2 && blocks.wait == 0.2, "run-wide block survives figure and wait resets")
+        check(measurementFrame(timestamp: 59, callback: 61, drawn: 58, deadline: 60, valid: true, painted: true) == .ready, "matching frame before deadline survives late callback")
+        check(measurementFrame(timestamp: 61, callback: 61, drawn: 58, deadline: 60, valid: true, painted: true) == .timedOut, "late frame rejected")
+        check(slowedRunVerified(delays: 20, repeats: 20, samples: [125, 150]), "short slowed run checks every repeat")
+        check(!slowedRunVerified(delays: 19, repeats: 20, samples: [125, 150]), "missing injected repeat rejected")
+        check(!slowedRunVerified(delays: 20, repeats: 20, samples: [124, 150]), "fast slowed sample rejected")
         print("Table measurement checks passed")
     }
 }
@@ -75,6 +106,7 @@ private final class MeasurementState: ObservableObject {
     var paintedAt = 0.0
     var slowed = false
     var delayedGeneration = -1
+    var delayedAt = 0.0
     var delayCount = 0
     var minimumDelay = Double.greatestFiniteMagnitude
     func delayRendering() {
@@ -82,7 +114,8 @@ private final class MeasurementState: ObservableObject {
         delayedGeneration = generation
         let start = CACurrentMediaTime()
         Thread.sleep(forTimeInterval: 0.125)
-        minimumDelay = min(minimumDelay, CACurrentMediaTime() - start)
+        delayedAt = CACurrentMediaTime()
+        minimumDelay = min(minimumDelay, delayedAt - start)
         delayCount += 1
     }
 }
@@ -150,8 +183,10 @@ private final class MeasurementPanel: NSPanel {
 private struct MeasurementFigure: Codable {
     let latency: MeasurementSummary
     let samplesMS: [Double]
-    /// The harness's own filtering or sorting, which the latency includes.
-    let harnessWorkMedianMS: Double
+    let inputWorkMedianMS: Double
+    let inputWork: String
+    let warmUpMS: Double
+    let frameDetection: String
     let missedFrameShare: Double
     let longestMainThreadBlockMS: Double
     let limit: String
@@ -169,13 +204,18 @@ private final class MeasurementRun: NSObject {
     var link: CADisplayLink?
     var observer: CFRunLoopObserver?
     var busySince = 0.0
-    var longestBlock = 0.0
+    var blocks = MeasurementBlocks()
+    var firstFillMS: Double?
+    var inputName = "firstFill"
+    var repeatIndex = -1
+    var measuring = false
     var previousFrame = 0.0
     var missedFrames = 0
     var frameSlots = 0
     var period = 1.0 / 60
     var continuation: CheckedContinuation<Double, Error>?
     var pendingSince = 0.0
+    var inputCompletedAt = 0.0
     var deadline = 0.0
     var needsPaint = true
     var harnessWork: [Double] = []
@@ -211,7 +251,7 @@ private final class MeasurementRun: NSObject {
                     guard let self else { return }
                     if activity == .afterWaiting { self.busySince = CACurrentMediaTime() }
                     else if self.busySince > 0 {
-                        self.longestBlock = max(self.longestBlock, CACurrentMediaTime() - self.busySince)
+                        if self.measuring { self.blocks.record(CACurrentMediaTime() - self.busySince) }
                         self.busySince = 0
                     }
                 }
@@ -236,22 +276,21 @@ private final class MeasurementRun: NSObject {
         }
         previousFrame = link.timestamp
         guard let continuation else { return }
-        if now > deadline {
+        if measuring, busySince > 0 { blocks.record(now - busySince) }
+        let drawn = needsPaint ? state.paintedAt : max(inputCompletedAt, slowed ? state.delayedAt : 0)
+        let painted = (!needsPaint || state.paintedGeneration == state.generation) &&
+            (!slowed || state.delayedGeneration == state.generation)
+        switch measurementFrame(timestamp: link.timestamp, callback: now, drawn: drawn, deadline: deadline,
+                                valid: valid?() == true, painted: painted) {
+        case .ready:
+            self.continuation = nil
+            let elapsed = (link.timestamp - pendingSince) * 1000
+            DispatchQueue.main.async { continuation.resume(returning: elapsed) }
+        case .timedOut:
             self.continuation = nil
             continuation.resume(throwing: MeasurementError.failed("No matching displayed table frame within 60 seconds"))
-            return
+        case .waiting: break
         }
-        guard valid?() == true else { return }
-        // A display-link timestamp is the preceding display boundary, not the
-        // callback's arrival time. Require the changed cells to have drawn and
-        // flushed before that boundary; a timer or a SwiftUI update alone cannot
-        // establish this. This samples presentation to one refresh interval;
-        // compositor deferral/occlusion is not observable through this API.
-        let drawn = needsPaint ? state.paintedAt : pendingSince
-        guard (!needsPaint || state.paintedGeneration == state.generation), link.timestamp > drawn else { return }
-        self.continuation = nil
-        let elapsed = (link.timestamp - pendingSince) * 1000
-        DispatchQueue.main.async { continuation.resume(returning: elapsed) }
     }
 
     private func table(in view: NSView?) -> NSTableView? {
@@ -271,12 +310,14 @@ private final class MeasurementRun: NSObject {
             precondition(self.continuation == nil)
             self.continuation = continuation
             pendingSince = CACurrentMediaTime(); deadline = pendingSince + 60
+            blocks.resetWait()
             needsPaint = paint; self.valid = valid
             do {
                 try action()
                 harnessWork.append((CACurrentMediaTime() - pendingSince) * 1000)
-                if paint { state.generation += 1 }
+                if paint || slowed { state.generation += 1 }
                 window.contentView?.needsLayout = true
+                inputCompletedAt = CACurrentMediaTime()
             } catch {
                 self.continuation = nil
                 continuation.resume(throwing: error)
@@ -285,19 +326,31 @@ private final class MeasurementRun: NSObject {
     }
     private func record(_ name: String, limit: Double = 100, label: String = "p95 <= 100 ms",
                         operation: (Int) async throws -> Double) async throws {
-        _ = try await operation(-1)
-        longestBlock = 0; missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+        inputName = name; repeatIndex = -1
+        let warmUp = try await operation(-1)
+        blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
         var values: [Double] = []
         // Twenty repeats settle a miss this large; a hundred would take most of an hour.
         let began = CACurrentMediaTime()
-        for index in 0..<100 where index < 20 || CACurrentMediaTime() - began < 60 { values.append(try await operation(index)) }
+        for index in 0..<100 where index < 20 || CACurrentMediaTime() - began < 60 {
+            repeatIndex = index
+            values.append(try await operation(index))
+            storeFigure(name, values: values, warmUp: warmUp, limit: limit, label: label)
+        }
         let summary = MeasurementSummary(values, limit: limit)
-        figures[name] = MeasurementFigure(latency: summary, samplesMS: values,
-            harnessWorkMedianMS: MeasurementSummary(harnessWork, limit: limit).medianMS,
-            missedFrameShare: Double(missedFrames) / Double(max(1, frameSlots)),
-            longestMainThreadBlockMS: longestBlock * 1000, limit: label,
-            met: name == "showCollection" ? summary.maximumMS <= limit : summary.met)
         fputs("\(name): p95 \(summary.percentile95MS) ms, max \(summary.maximumMS) ms\n", stderr)
+    }
+    private func storeFigure(_ name: String, values: [Double], warmUp: Double, limit: Double, label: String) {
+        let summary = MeasurementSummary(values, limit: limit)
+        let native = name.hasPrefix("select") || name == "toggleOne"
+        figures[name] = MeasurementFigure(latency: summary, samplesMS: values,
+            inputWorkMedianMS: MeasurementSummary(harnessWork, limit: limit).medianMS,
+            inputWork: native ? "native table selection call" : "in-memory input mutation",
+            warmUpMS: warmUp, frameDetection: native ? "table state and next display-link timestamp" :
+                "cell draw, window flush, subsequent display-link timestamp",
+            missedFrameShare: Double(missedFrames) / Double(max(1, frameSlots)),
+            longestMainThreadBlockMS: blocks.figure * 1000, limit: label,
+            met: name == "showCollection" ? summary.maximumMS <= limit : summary.met)
     }
     private func measure() async throws {
         let rows = measurementRows(seed: seed)
@@ -305,7 +358,8 @@ private final class MeasurementRun: NSObject {
               rows.count == 10_000, rows.allSatisfy({ $0.columns.count == 20 && $0.columns.allSatisfy { $0.count == 200 } }) else {
             throw MeasurementError.failed("Fixture self-check failed")
         }
-        _ = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == rows.count }) { state.rows = rows }
+        measuring = true; busySince = CACurrentMediaTime()
+        firstFillMS = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == rows.count }) { state.rows = rows }
         try await record("searchKeystroke") { index in
             let text = index.isMultiple(of: 2) ? "SC-00" : "SC-0"
             let expected = index.isMultiple(of: 2) ? 1000 : 10_000
@@ -313,8 +367,11 @@ private final class MeasurementRun: NSObject {
                 self.state.rows = rows.filter { $0.code.localizedStandardContains(text) }
             }
         }
-        // The slowed run only proves that a slow table is reported; one input is enough.
-        if slowed { return }
+        if slowed {
+            // Advance a generation for native selection too, so the injection reaches this input.
+            try await recordSelection("selectOne")
+            return
+        }
         try await record("filterChange") { index in
             let remainder = abs(index) % 2
             return try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 5000 }) {
@@ -326,32 +383,8 @@ private final class MeasurementRun: NSObject {
                 self.state.rows = rows.sorted { index.isMultiple(of: 2) ? $0.code < $1.code : $0.code > $1.code }
             }
         }
-        state.rows = rows
-        _ = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) {}
-        for kind in ["selectOne", "selectRange", "selectAll", "toggleOne"] {
-            try await record(kind) { index in
-                let table = try self.table()
-                let indexes: IndexSet
-                switch kind {
-                case "selectOne": indexes = IndexSet(integer: abs(index) % 20)
-                case "selectRange": indexes = IndexSet(integersIn: (abs(index) % 10)..<(abs(index) % 10 + 10))
-                case "selectAll":
-                    _ = try await self.present(paint: false, valid: { table.selectedRowIndexes.isEmpty }) {
-                        table.deselectAll(nil); table.needsDisplay = true
-                    }
-                    indexes = IndexSet(integersIn: 0..<10_000)
-                default:
-                    var toggled = table.selectedRowIndexes
-                    let row = abs(index) % 20
-                    if toggled.contains(row) { toggled.remove(row) } else { toggled.insert(row) }
-                    indexes = toggled
-                }
-                return try await self.present(paint: false, valid: { table.selectedRowIndexes == indexes }) {
-                    table.selectRowIndexes(indexes, byExtendingSelection: false)
-                    table.needsDisplay = true
-                }
-            }
-        }
+        _ = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { state.rows = rows }
+        for kind in ["selectOne", "selectRange", "selectAll", "toggleOne"] { try await recordSelection(kind) }
         try await record("savedColor") { index in
             try await self.present(valid: { self.state.paintedGeneration == self.state.generation }) {
                 self.state.rows[0].lightness = index.isMultiple(of: 2) ? 25 : 75
@@ -362,6 +395,33 @@ private final class MeasurementRun: NSObject {
             return try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { self.state.rows = rows }
         }
         try await recordPaging()
+    }
+    private func recordSelection(_ kind: String) async throws {
+        try await record(kind) { index in
+            let table = try self.table()
+            let indexes: IndexSet
+            switch kind {
+            case "selectOne": indexes = IndexSet(integer: abs(index) % 20)
+            case "selectRange": indexes = IndexSet(integersIn: (abs(index) % 10)..<(abs(index) % 10 + 10))
+            case "selectAll":
+                _ = try await self.present(paint: false, valid: { table.selectedRowIndexes.isEmpty }) {
+                    table.deselectAll(nil); table.needsDisplay = true
+                }
+                indexes = IndexSet(integersIn: 0..<10_000)
+            default:
+                _ = try await self.present(paint: false, valid: { table.selectedRowIndexes.isEmpty }) {
+                    table.deselectAll(nil); table.needsDisplay = true
+                }
+                var toggled = table.selectedRowIndexes
+                let row = abs(index) % 20
+                if toggled.contains(row) { toggled.remove(row) } else { toggled.insert(row) }
+                indexes = toggled
+            }
+            return try await self.present(paint: false, valid: { table.selectedRowIndexes == indexes }) {
+                table.selectRowIndexes(indexes, byExtendingSelection: false)
+                table.needsDisplay = true
+            }
+        }
     }
     private func recordPaging() async throws {
         let table = try table()
@@ -386,25 +446,33 @@ private final class MeasurementRun: NSObject {
             }
             return (CACurrentMediaTime() - start) * 1000
         }
-        _ = try await traverse()
-        longestBlock = 0; missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+        inputName = "pagingEveryRow"; repeatIndex = -1
+        let warmUp = try await traverse()
+        blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
         var values: [Double] = []
         // Each pass shows every row, so three give about a thousand pages to count frames over.
         for index in 0..<3 {
+            repeatIndex = index
             values.append(try await traverse())
+            storePaging(values, warmUp: warmUp)
             fputs("Paging traversal \(index + 1)/3\n", stderr)
         }
+    }
+    private func storePaging(_ values: [Double], warmUp: Double) {
         let share = Double(missedFrames) / Double(max(1, frameSlots))
         figures["pagingEveryRow"] = MeasurementFigure(latency: MeasurementSummary(values, limit: .greatestFiniteMagnitude),
-            samplesMS: values, harnessWorkMedianMS: MeasurementSummary(harnessWork, limit: .greatestFiniteMagnitude).medianMS,
-            missedFrameShare: share, longestMainThreadBlockMS: longestBlock * 1000,
+            samplesMS: values, inputWorkMedianMS: MeasurementSummary(harnessWork, limit: .greatestFiniteMagnitude).medianMS,
+            inputWork: "native table scrolling call", warmUpMS: warmUp,
+            frameDetection: "table visible rows and next display-link timestamp",
+            missedFrameShare: share, longestMainThreadBlockMS: blocks.figure * 1000,
             limit: "missed-frame share <= 0.01", met: share <= 0.01)
     }
     private func finish() throws {
         link?.invalidate()
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-        let longest = figures.values.map(\.longestMainThreadBlockMS).max() ?? 0
-        if slowed && (state.delayCount < 100 || state.minimumDelay < 0.124 || !figures.values.contains(where: { !$0.met })) {
+        if measuring, busySince > 0 { blocks.record(CACurrentMediaTime() - busySince) }
+        let longest = blocks.longest * 1000
+        if slowed && (!slowedRunVerified(delays: state.delayCount, repeats: figures.values.reduce(0) { $0 + $1.latency.count }, samples: figures.values.flatMap(\.samplesMS)) || !figures.values.contains(where: { !$0.met })) {
             throw MeasurementError.failed("Deliberately slowed table did not inject its delay and report a miss")
         }
         func systemString(_ name: String) -> String {
@@ -416,7 +484,7 @@ private final class MeasurementRun: NSObject {
         }
         let machineName = systemString("hw.model")
         let output: [String: Any] = [
-            "schemaVersion": 1, "seed": seed, "rows": 10_000, "extraColumns": 20, "charactersPerColumn": 200,
+            "schemaVersion": 2, "seed": seed, "rows": 10_000, "extraColumns": 20, "charactersPerColumn": 200,
             "slowed": slowed, "slowInjectionCount": state.delayCount,
             "minimumInjectedDelayMS": slowed ? state.minimumDelay * 1000 : 0, "machine": machineName, "processor": systemString("machdep.cpu.brand_string"),
             "logicalProcessors": ProcessInfo.processInfo.processorCount,
@@ -424,7 +492,8 @@ private final class MeasurementRun: NSObject {
             "displayRefreshRateHz": 1 / period, "buildConfiguration": "Release",
             "elapsedSeconds": CACurrentMediaTime() - started, "longestMainThreadBlockMS": longest,
             "mainThreadLimitMet": longest < 1000,
-            "frameDetection": "cell draw, window flush, subsequent display-link timestamp",
+            "frameDetection": "per figure",
+            "firstFillMS": firstFillMS ?? NSNull(),
             "presentationVerified": false,
             "frameSamplingErrorMS": period * 1000,
             "compositorErrorBound": "unbounded: compositor presentation is not observed",
@@ -435,8 +504,18 @@ private final class MeasurementRun: NSObject {
         exit(0)
     }
     private func fail(_ message: String) -> Never {
-        let output = ["measurementError": message]
-        if let data = try? JSONEncoder().encode(output) { try? data.write(to: folder.appendingPathComponent("table-measurement.json")) }
+        if measuring, busySince > 0 { blocks.record(CACurrentMediaTime() - busySince) }
+        let output: [String: Any] = ["measurementError": message,
+            "input": inputName, "repeatIndex": repeatIndex,
+            "tableRowCount": table(in: window.contentView)?.numberOfRows ?? -1,
+            "generation": state.generation, "paintedGeneration": state.paintedGeneration,
+            "valid": valid?() ?? false, "waitLongestMainThreadBlockMS": blocks.wait * 1000,
+            "longestMainThreadBlockMS": blocks.longest * 1000, "mainThreadLimitMet": blocks.longest < 1,
+            "firstFillMS": firstFillMS ?? NSNull(),
+            "figures": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(figures))) ?? [:]]
+        if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: folder.appendingPathComponent("table-measurement.json"), options: .atomic)
+        }
         fputs("Table measurement failed: \(message)\n", stderr)
         exit(1)
     }

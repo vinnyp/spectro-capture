@@ -216,15 +216,25 @@ extension CaptureKeyboardViewTests {
         defer { host.close() }; await host.settleAsync()
         let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
         #expect(host.window.firstResponder !== table)
-        let row = table.convert(table.rect(ofRow: 1), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: row.minX + 200, y: row.midY),
-                modifierFlags: [], timestamp: 0, windowNumber: host.window.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 1))
-            NSApplication.shared.sendEvent(event)
-        }
+        let keys = try #require(host.views(CaptureKeys.Probe.self).first)
+        keys.tablePressed(table, row: 1, modifiers: [])
+        #expect(host.window.firstResponder !== table)
         await host.settleAsync()
         #expect(host.window.firstResponder === table)
+        #expect(f.model.selection == f.model.rows[1].id)
+        var moves: [CaptureMove] = []
+        f.model.onMove = { moves.append($0) }
+        keys.tablePressed(table, row: 1, modifiers: [])
+        await host.settleAsync()
+        #expect(moves.isEmpty)
+        f.model.clearSelection()
+        keys.tablePressed(table, row: -1, modifiers: [])
+        keys.tablePressed(table, row: f.model.rows.count, modifiers: [])
+        for modifiers: NSEvent.ModifierFlags in [.command, .shift, .capsLock] {
+            keys.tablePressed(table, row: 1, modifiers: modifiers)
+        }
+        await host.settleAsync()
+        #expect(f.model.selection == nil && moves.isEmpty)
     }
 
     @Test func aFocusRequestWaitsForTheViewToReachItsWindow() async throws {
@@ -244,6 +254,59 @@ extension SharedShortcutTests {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
         f.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: true))
         f.model.performShortcut("Return", captureFocused: true)
+        #expect(f.engine.presses == 1)
+    }
+}
+
+extension CaptureKeyboardViewTests {
+    @Test func pausedTakeoverReturnsFocusBeforeResuming() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        await host.settleAsync()
+        try host.press("takeover.show-collection"); await host.settleAsync()
+        try host.press("takeover.back"); await host.settleAsync()
+        #expect(host.window.firstResponder is CaptureKeyTarget.Probe)
+        try await host.key(".", code: 47, modifiers: .command)
+        #expect(f.engine.commands.last == .resume)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: false))
+        await host.settleAsync(); try await host.key()
+        #expect(f.engine.presses == 1)
+    }
+}
+
+extension CaptureKeyboardViewTests {
+    @Test func scrollingCountsMovementOncePerGesture() {
+        let gesture = TableScrollGesture()
+        let time = ContinuousClock.now
+        #expect(!gesture.moved(x: 0, y: 0, phase: .mayBegin, momentum: [], time: time))
+        #expect(!gesture.moved(x: 0, y: 0, phase: .began, momentum: [], time: time))
+        #expect(gesture.moved(x: 0, y: 1, phase: .changed, momentum: [], time: time))
+        #expect(!gesture.moved(x: 0, y: 2, phase: .changed, momentum: [], time: time + .seconds(1)))
+        #expect(!gesture.moved(x: 0, y: 0, phase: .ended, momentum: [], time: time + .seconds(1)))
+        #expect(!gesture.moved(x: 0, y: 2, phase: [], momentum: .changed, time: time + .seconds(1)))
+        #expect(!gesture.moved(x: 0, y: 2, phase: .cancelled, momentum: [], time: time + .seconds(1)))
+        #expect(gesture.moved(x: 1, y: 0, phase: .began, momentum: [], time: time + .seconds(1)))
+        #expect(gesture.moved(x: 0, y: 1, phase: [], momentum: [], time: time + .seconds(2)))
+        #expect(!gesture.moved(x: 0, y: 1, phase: [], momentum: [], time: time + .milliseconds(2299)))
+        #expect(gesture.moved(x: 0, y: 1, phase: [], momentum: [], time: time + .milliseconds(2599)))
+    }
+}
+
+extension CaptureKeyboardViewTests {
+    @Test func liveCollectionResumeRefocusesFromTheTable() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let host = ViewWindow(CaptureRootView(model: f.model, version: .liveCollection), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        host.window.makeFirstResponder(table)
+        try host.press("capture.resume")
+        #expect(f.engine.commands.last == .resume)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: false))
+        await host.settleAsync(); try await host.key()
         #expect(f.engine.presses == 1)
     }
 }

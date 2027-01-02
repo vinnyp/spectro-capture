@@ -17,14 +17,18 @@ import SwiftUI
         wanted = false
         window.makeFirstResponder(target)
     }
-    /// Not every macOS version gives a SwiftUI table the focus when it is clicked.
-    func focusTable(_ table: NSTableView) {
+    /// Wait until AppKit finishes tracking the press before redrawing the table.
+    func focusTable(_ table: NSTableView, selected: @escaping @MainActor () -> Void = {}) {
         wanted = false
-        Task { [weak table] in
-            guard let table, let window = table.window, window.firstResponder !== table else { return }
-            window.makeFirstResponder(table)
+        RunLoop.main.perform(inModes: [.default]) { [weak table] in
+            MainActor.assumeIsolated {
+                guard let table, let window = table.window else { return }
+                if window.firstResponder !== table { window.makeFirstResponder(table) }
+                selected()
+            }
         }
     }
+
 }
 
 struct CaptureKeyTarget: NSViewRepresentable {
@@ -106,7 +110,9 @@ struct CaptureKeys: NSViewRepresentable {
                         if self.model.state.isCapturing, let target = self.focus.target,
                            target.bounds.contains(target.convert(event.locationInWindow, from: nil)) {
                             self.focus.focusCapture()
-                        } else if let table = Self.swatchTable(under: event) { self.focus.focusTable(table) }
+                        } else if let table = Self.swatchTable(under: event) {
+                            self.tablePressed(table, row: table.row(at: table.convert(event.locationInWindow, from: nil)), modifiers: event.modifierFlags)
+                        }
                         return
                     }
                     guard let key = CaptureKeyTarget.Probe.shortcut(event) else { return }
@@ -115,6 +121,13 @@ struct CaptureKeys: NSViewRepresentable {
                     self.model.performShortcut(key, captureFocused: focused)
                 }
                 return event
+            }
+        }
+        func tablePressed(_ table: NSTableView, row: Int, modifiers: NSEvent.ModifierFlags) {
+            let plain = modifiers.intersection(.deviceIndependentFlagsMask).isEmpty
+            let id = plain && model.rows.indices.contains(row) ? model.rows[row].id : nil
+            focus.focusTable(table) { [weak model] in
+                if let id, model?.selection != id { model?.selectRow(id) }
             }
         }
         private static func swatchTable(under event: NSEvent) -> NSTableView? {

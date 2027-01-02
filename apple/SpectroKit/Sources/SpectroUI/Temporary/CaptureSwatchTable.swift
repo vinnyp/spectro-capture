@@ -4,6 +4,28 @@ import Foundation
 import SpectroCore
 import SwiftUI
 
+final class TableScrollGesture {
+    private var counted = false
+    private var lastWheel: ContinuousClock.Instant?
+    func moved(x: Double, y: Double, phase: NSEvent.Phase, momentum: NSEvent.Phase,
+               time: ContinuousClock.Instant) -> Bool {
+        guard momentum.isEmpty else { return false }
+        if phase.contains(.cancelled) { counted = false; return false }
+        if phase.contains(.mayBegin) { return false }
+        if phase.contains(.began) { counted = false }
+        defer { if phase.contains(.ended) { counted = false } }
+        guard x != 0 || y != 0 else { return false }
+        if phase.isEmpty {
+            let fresh = lastWheel.map { $0.duration(to: time) >= .milliseconds(300) } ?? true
+            lastWheel = time
+            return fresh
+        }
+        guard !counted else { return false }
+        counted = true
+        return true
+    }
+}
+
 struct CaptureSwatchTable: View {
     let rows: [CaptureRow]
     let currentRowID: Int64?
@@ -111,7 +133,7 @@ private struct CaptureNumberCell: View {
 
 // ScrollViewReader does not scroll the native macOS Table. Keep the current row
 // visible through its AppKit viewport, without changing selection or animating.
-private struct TableViewport: NSViewRepresentable {
+struct TableViewport: NSViewRepresentable {
     let row: Int?
     let revision: Int
     let userScrolled: () -> Void
@@ -127,7 +149,11 @@ private struct TableViewport: NSViewRepresentable {
         var userScrolled: (() -> Void)?
         var monitor: Any?
         var liveScroll: NSObjectProtocol?
+        let gesture = TableScrollGesture()
         weak var table: NSTableView?
+        func scrolled(x: Double, y: Double, phase: NSEvent.Phase, momentum: NSEvent.Phase) {
+            if gesture.moved(x: x, y: y, phase: phase, momentum: momentum, time: .now) { userScrolled?() }
+        }
         func stop() {
             if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
             if let liveScroll { NotificationCenter.default.removeObserver(liveScroll) }; liveScroll = nil
@@ -148,7 +174,10 @@ private struct TableViewport: NSViewRepresentable {
                         if liveScroll == nil, let scrollView = table.enclosingScrollView {
                             liveScroll = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification,
                                 object: scrollView, queue: .main) { [weak self] _ in
-                                    MainActor.assumeIsolated { self?.userScrolled?() }
+                                    MainActor.assumeIsolated {
+                                        // Scroll-wheel gestures are counted below; this is a drag of the scroller.
+                                        if NSApplication.shared.currentEvent?.type != .scrollWheel { self?.userScrolled?() }
+                                    }
                                 }
                         }
                         if monitor == nil {
@@ -156,7 +185,8 @@ private struct TableViewport: NSViewRepresentable {
                                 MainActor.assumeIsolated {
                                     if let self, let table = self.table, event.window === self.window,
                                        table.enclosingScrollView?.bounds.contains(table.enclosingScrollView!.convert(event.locationInWindow, from: nil)) == true {
-                                        self.userScrolled?()
+                                        self.scrolled(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+                                            phase: event.phase, momentum: event.momentumPhase)
                                     }
                                 }
                                 return event

@@ -26,7 +26,8 @@ extension SharedTableTests {
         let host = ViewWindow(CaptureRootView(model: f.model).environment(\.colorScheme, theme))
         defer { host.close() }; f.capturing(); await host.settleAsync()
         let table = try #require(host.views(NSTableView.self).first { $0.numberOfRows == 5000 })
-        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: table.enclosingScrollView)
+        let viewport = try #require(host.views(TableViewport.Probe.self).first)
+        viewport.scrolled(x: 0, y: 1, phase: .began, momentum: [])
         table.scrollRowToVisible(4499); await host.settleAsync()
         f.model.consume(.captureStateChanged(place: .queue, currentRow: 3000, paused: false)); await host.settleAsync()
         #expect(NSLocationInRange(4499, table.rows(in: table.visibleRect)))
@@ -47,5 +48,36 @@ extension SharedTableTests {
         #expect(!NSLocationInRange(4499, table.rows(in: table.visibleRect)))
         f.model.showInCollection(4500); await host.settleAsync()
         #expect(NSLocationInRange(4499, table.rows(in: table.visibleRect)))
+    }
+}
+
+extension SharedTableTests {
+    @Test func restingFingersDoNotStopFollowing() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(count: 5000)
+        let host = ViewWindow(CaptureRootView(model: f.model)); defer { host.close() }
+        f.capturing(); await host.settleAsync()
+        let viewport = try #require(host.views(TableViewport.Probe.self).first)
+        let table = try #require(host.views(NSTableView.self).first { $0.numberOfRows == 5000 })
+        var moves: [CaptureMove] = []
+        f.model.onMove = { moves.append($0) }
+        viewport.scrolled(x: 0, y: 0, phase: .mayBegin, momentum: [])
+        viewport.scrolled(x: 0, y: 0, phase: .began, momentum: [])
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 3000, paused: false))
+        await host.settleAsync()
+        #expect(NSLocationInRange(2999, table.rows(in: table.visibleRect)))
+        #expect(moves.isEmpty)
+    }
+}
+
+extension SharedTableTests {
+    @Test func draggingTheScrollerCountsAsOneScroll() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(count: 5000)
+        let host = ViewWindow(CaptureRootView(model: f.model)); defer { host.close() }
+        await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.numberOfRows == 5000 })
+        var moves: [CaptureMove] = []
+        f.model.onMove = { moves.append($0) }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: table.enclosingScrollView)
+        #expect(moves.map(\.action) == ["scroll"])
     }
 }

@@ -63,7 +63,7 @@ import SpectroCore
         #expect(results.allSatisfy { $0.ignored })
     }
 
-    @Test func movesDeduplicateSelectionAndScroll() {
+    @Test func movesDeduplicateSelection() {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
         var moves: [CaptureMove] = []
         f.model.onMove = { moves.append($0) }
@@ -71,9 +71,8 @@ import SpectroCore
         f.model.selectRow(2)
         f.model.selectRow(3)
         f.model.selectRow(3)
-        f.model.scrolled(); f.time.now += .milliseconds(299); f.model.scrolled()
-        f.time.now += .milliseconds(300); f.model.scrolled()
-        #expect(moves.map(\.action) == ["recents", "selection", "scroll", "scroll"])
+        f.model.scrolled()
+        #expect(moves.map(\.action) == ["recents", "selection", "scroll"])
     }
 }
 #endif
@@ -143,7 +142,7 @@ extension InteractionRecorderTests {
         var writes: [UInt64] = [], done = false
         let recorder = InteractionRecorder(model: f.model, version: .takeover, write: { number, _ in writes.append(number) })
         recorder.append(kind: "run_started")
-        recorder.drain { done = true }
+        recorder.drain { _ in done = true }
         #expect(!done && writes.count == 1)
         recorder.consumed(.interactionsAnswered(number: writes[0], refusal: .store))
         #expect(!done && writes.count == 1 && recorder.entries.count == 1)
@@ -192,15 +191,16 @@ extension InteractionRecorderTests {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
         let wake = AsyncStream<Void>.makeStream()
         var done = false
+        var saved: Bool?
         let recorder = InteractionRecorder(model: f.model, version: .takeover,
             wait: { for await _ in wake.stream { return } }, write: { _, _ in })
         recorder.append(kind: "run_started")
-        recorder.drain { done = true }
+        recorder.drain { saved = $0; done = true }
         #expect(!done)
         wake.continuation.yield(())
         let limit = ContinuousClock.now + .seconds(300)
         while !done, ContinuousClock.now < limit { await Task.yield() }
-        #expect(done && recorder.entries.count == 1)
+        #expect(done && saved == false && recorder.entries.count == 1)
         wake.continuation.finish()
     }
 }
@@ -232,10 +232,8 @@ extension GuidedScriptTests {
         f.model.selectRow(1)
         f.model.consume(.rowSaved(row: 5, color: ViewFixture.color, spread: nil, nextRow: 6))
         #expect(guide.step == 8)
+        #expect(f.model.selection == nil)
         f.model.selectRow(1)
-        #expect(guide.step == 8)
-        // Choosing the recent scan again is the only way to ask for a swatch already selected.
-        f.model.showInCollection(1)
         #expect(guide.step == 9)
     }
 }
@@ -292,6 +290,204 @@ extension GuidedPressTests {
         #expect(results.count == 2)
         #expect(results.last?.control == "confirm")
         #expect(results.last?.ignored == true)
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedPressTests {
+    @Test func aPressRefusedDuringSavingWasNotWaiting() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.consume(.savingRow(row: 2))
+        f.time.now += .milliseconds(500)
+        f.model.performShortcut("Return", captureFocused: true)
+        f.model.consume(.commandAnswered(number: 1, rejection: .saving))
+        #expect(results.count == 1 && results[0].waiting == false)
+        f.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 3))
+        f.time.now += .milliseconds(500)
+        f.model.skip()
+        f.model.consume(.commandAnswered(number: 2, rejection: .saving))
+        #expect(results.count == 2 && results[1].waiting == false)
+    }
+}
+
+extension GuidedScriptTests {
+    @Test func everyStepsNeededActionsMatchTheScript() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let guide = GuidedRun(model: f.model, home: f.root, defaults: UserDefaults(suiteName: f.suite)!)
+        let expected = [[], ["scan", "save"], ["scan", "save"], ["flag"], ["scan", "skip"], ["skip"],
+                        ["scan", "retake", "save"], [], ["scan", "save"], ["scan", "flag"], ["scan", "pause"],
+                        [], ["scan", "save"], ["end_session"], ["scan", "save"], [], [], []]
+        for paused in [false, true] {
+            f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: paused))
+            for version in [SeamVersion.takeover, .liveCollection] {
+                for step in 1...18 {
+                    let actions = step == 8 && version == .takeover ? ["pause"] : expected[step - 1]
+                    #expect(guide.needed(for: step, version: version) == actions + (paused ? ["resume"] : []))
+                }
+            }
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    @Test func abandoningAStartEndsTheSessionWhenItArrives() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = GuidedRun(model: f.model, home: f.root, defaults: UserDefaults(suiteName: f.suite)!)
+        guide.start(1)
+        #expect(guide.instruction == "Preparing the run…")
+        guide.abandon()
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        #expect(!guide.returning)
+        #expect(f.engine.commands.last == .end)
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    private func prepared(_ f: ViewFixture) -> GuidedRun {
+        let guide = GuidedRun(model: f.model, home: f.root, defaults: UserDefaults(suiteName: f.suite)!)
+        guide.start(1)
+        f.model.consume(.fileReady(path: f.model.path!.path, collections: []))
+        f.model.consume(.collectionLoaded(collection: SpectroCore.Collection(id: 1, name: "Synthetic", samplesPerRow: 3,
+            scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: nil), rows: (1...12).map {
+                LoadedRow(id: Int64($0), position: Int64($0), code: String(format: "SC-%03d", $0),
+                    name: nil, state: .pending, settled: false, color: nil)
+            }, resumeAvailable: false))
+        return guide
+    }
+
+    @Test(arguments: [false, true]) func unrecoverableScriptMistakesOfferAbandon(_ missedRetake: Bool) {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        f.model.consume(.rowSaved(row: 1, color: ViewFixture.color, spread: nil, nextRow: 2))
+        f.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 3))
+        func aside(_ id: Int64) -> SetAsideRow {
+            SetAsideRow(itemId: id, code: String(format: "SC-%03d", id), name: nil,
+                settled: false, latestCause: .skippedMidSet, attempts: 1, samplesKept: 1)
+        }
+        f.model.consume(.reviewListChanged(rows: [aside(2)]))
+        if missedRetake {
+            f.model.consume(.reviewListChanged(rows: [aside(2), aside(3)]))
+            f.model.consume(.captureStateChanged(place: .queue, currentRow: 5, paused: false))
+            #expect(guide.step == 7)
+            f.model.consume(.rowSaved(row: 5, color: ViewFixture.color, spread: nil, nextRow: 6))
+        } else {
+            #expect(guide.step == 5)
+            f.model.consume(.captureStateChanged(place: .queue, currentRow: 4, paused: false))
+        }
+        #expect(guide.instruction == "This run cannot be finished. Abandon it and start it again.")
+        if !missedRetake {
+            // The swatch's own state can arrive after the next one is current.
+            f.model.consume(.reviewListChanged(rows: [aside(2), aside(3)]))
+            #expect(guide.step == 6 && guide.instruction != "This run cannot be finished. Abandon it and start it again.")
+        }
+        guide.abandon()
+        #expect(f.engine.commands.last == .end)
+    }
+
+    @Test func preparationKeepsAnAlreadyConnectedDevice() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        f.model.consume(.captureComplete(collection: 1, captured: 1, elapsedMs: 0, chainCaptured: 0))
+        let count = f.engine.calls.filter { $0 == "connect:demo" }.count
+        let guide = prepared(f)
+        #expect(guide.step == 1)
+        #expect(f.engine.calls.filter { $0 == "connect:demo" }.count == count)
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    @Test func endingRetriesAfterTheSaveRefusesIt() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        f.model.consume(.savingRow(row: 1))
+        guide.abandon()
+        #expect(f.engine.commands == [.end])
+        f.model.consume(.commandAnswered(number: 1, rejection: .saving))
+        #expect(f.engine.commands == [.end])
+        f.model.consume(.rowSaved(row: 1, color: ViewFixture.color, spread: nil, nextRow: 2))
+        #expect(f.engine.commands == [.end, .end])
+        #expect(!guide.returning)
+    }
+
+    @Test func anUnendedSessionLeavesAbandonAvailable() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        guide.abandon()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while guide.message != "The session could not be ended. Try Abandon again.", ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        #expect(!guide.returning && guide.active)
+        #expect(guide.message == "The session could not be ended. Try Abandon again.")
+        guide.abandon()
+        #expect(f.engine.commands == [.end, .end])
+    }
+
+    @Test func aRunOwnsItsLayoutUntilTheOwnerGoesBack() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        #expect(guide.layoutVersion(fallback: .liveCollection) == .takeover)
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    @Test func aFailedRunSaveCanBeRetriedWithoutFinishingEarly() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = prepared(f)
+        var saved = false, batches: [[Interaction]] = []
+        f.engine.record = { number, entries in
+            batches.append(entries)
+            f.model.consume(.interactionsAnswered(number: number, refusal: saved ? nil : .store))
+        }
+        func aside(_ id: Int64, settled: Bool = false) -> SetAsideRow {
+            SetAsideRow(itemId: id, code: String(format: "SC-%03d", id), name: nil,
+                settled: settled, latestCause: .flaggedDamaged, attempts: 1, samplesKept: 1)
+        }
+        func save(_ id: Int64, next: Int64?) {
+            f.model.consume(.rowSaved(row: id, color: ViewFixture.color, spread: nil, nextRow: next))
+        }
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        save(1, next: 2); save(2, next: 3)
+        f.model.consume(.reviewListChanged(rows: [aside(2)]))
+        f.model.consume(.reviewListChanged(rows: [aside(2), aside(3)]))
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 5, paused: false))
+        f.model.retake(2); f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        save(5, next: 6); f.model.showInCollection(1); save(6, next: 7)
+        f.model.consume(.reviewListChanged(rows: [aside(2), aside(3), aside(7)]))
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 8, paused: false))
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 8, paused: true))
+        f.model.showInCollection(6)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 8, paused: false))
+        save(8, next: 9)
+        f.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        save(2, next: nil)
+        f.model.consume(.reviewListChanged(rows: [aside(3, settled: true), aside(7)]))
+        f.model.consume(.captureComplete(collection: 1, captured: 5, elapsedMs: 0, chainCaptured: 0))
+        #expect(guide.step == 18)
+        f.model.showInCollection(2)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !guide.returning, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(guide.returning && guide.saveFailed)
+        #expect(guide.finished.isEmpty)
+        #expect(guide.message == "Run not saved. Try saving again, or repeat this run.")
+        let retained = try #require(batches.last)
+        saved = true; guide.saveRun()
+        #expect(guide.finished == [1] && !guide.saveFailed)
+        #expect(batches.last?.count == retained.count)
+        #expect(batches.last?.last?.kind == "run_finished")
     }
 }
 #endif

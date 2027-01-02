@@ -7,6 +7,8 @@ on:
       - apple/SpectroKit/Sources/SpectroUI/**
       - apple/SpectroCapture.xcodeproj/**
       - .github/workflows/table-measurement.yml
+      - scripts/summarize-table-measurement
+      - scripts/tests/test_summarize_table_measurement.py
   workflow_dispatch:
 
 permissions:
@@ -48,6 +50,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: table-host
@@ -66,6 +69,9 @@ jobs:
           result = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'table-slow/table-measurement.json').read_text())
           assert result['slowed'] and any(not figure['met'] for figure in result['figures'].values())
           PY
+      - name: Summarize complete or partial figures
+        if: always()
+        run: python3 scripts/summarize-table-measurement "$RUNNER_TEMP"/table-*/table-measurement.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

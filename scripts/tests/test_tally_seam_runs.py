@@ -52,6 +52,49 @@ class TallyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if ok else 1, result.stderr or result.stdout)
         return json.loads(result.stdout)
 
+    def test_exactly_three_distinct_runs_required(self):
+        paths = []
+        for version in ("takeover", "liveCollection"):
+            for index in range(4):
+                path = self.directory / f"{version}-{index}"
+                rows = run(version)
+                for row in rows:
+                    row["recorded_at"] = f"synthetic-{version}-{index}"
+                fixture(path, rows)
+                paths.append(path)
+        data = self.tally(*paths[:3], *paths[4:6], ok=False)
+        self.assertEqual(data["tie_break"]["reason"], "no result: takeover 3 of 3, liveCollection 2 of 3")
+        self.assertIsNone(data["tie_break"]["winner"])
+        self.assertEqual(self.tally(*paths[:3], *paths[4:7])["tie_break"]["reason"], "equal slips and steps")
+        self.tally(*paths, ok=False)
+
+    def test_duplicate_file_or_record_is_named_and_excluded(self):
+        a, b = self.directory / "original", self.directory / "copy"
+        fixture(a, run())
+        b.write_bytes(a.read_bytes())
+        for duplicate in (a, b):
+            data = self.tally(a, duplicate, ok=False)
+            self.assertIn("duplicate run", data["runs"][1]["problems"])
+            self.assertEqual(data["totals"]["takeover"]["runs"], 1)
+
+    def test_unneeded_accepted_press_is_listed_without_a_slip(self):
+        path = self.directory / "unneeded"
+        fixture(path, run(extra=lambda s: [press(s, "flag", "accepted")] if s == 9 else []))
+        row = self.tally(path, ok=False)["runs"][0]
+        self.assertEqual(row["slips"], 0)
+        self.assertEqual([p["action"] for p in row["unneeded_presses"]], ["flag"])
+
+    def six_runs(self, a, b):
+        paths = []
+        for version, rows in (("takeover", a), ("liveCollection", b)):
+            for index in range(3):
+                path = self.directory / f"six-{version}-{index}"
+                for row in rows:
+                    row["recorded_at"] = f"synthetic-{version}-{index}"
+                fixture(path, rows)
+                paths.append(path)
+        return paths
+
     def test_slips_needed_resume_waiting_and_all_deliberate_inputs(self):
         def extra(step):
             if step == 9:
@@ -65,7 +108,7 @@ class TallyTests(unittest.TestCase):
             return []
         path = self.directory / "known.spectro"
         fixture(path, run(extra=extra))
-        data = self.tally(path)
+        data = self.tally(path, ok=False)
         row = data["runs"][0]
         self.assertEqual(row["slips"], 2)
         self.assertEqual(len(row["other_presses"]), 8)
@@ -77,19 +120,18 @@ class TallyTests(unittest.TestCase):
         self.assertEqual(data["planned_runs_per_version"], 3)
 
     def test_identical_inputs_count_equally_and_tie_break_omits_step_eight(self):
-        a, b = self.directory / "a", self.directory / "b"
-        fixture(a, run(extra=lambda s: [press(s, outcome="accepted")] if s == 8 else []))
-        fixture(b, run("liveCollection"))
-        data = self.tally(a, b)
+        paths = self.six_runs(run(extra=lambda s: [press(s, outcome="accepted")] if s == 8 else []), run("liveCollection"))
+        data = self.tally(*paths)
         self.assertIsNone(data["tie_break"]["winner"])
         self.assertEqual(data["tie_break"]["reason"], "equal slips and steps")
 
     def test_fewer_slips_wins_before_lookup_steps_then_fewer_steps_wins(self):
         for slips in [True, False]:
-            a, b = self.directory / f"a{slips}", self.directory / f"b{slips}"
-            fixture(a, run(extra=lambda s: [press(s)] if s == 9 and slips else []))
-            fixture(b, run("liveCollection", extra=lambda s: [press(s, outcome="accepted")] if s in [12, 18] else []))
-            result = self.tally(a, b)["tie_break"]
+            paths = self.six_runs(run(extra=lambda s: [press(s)] if s == 9 and slips else []),
+                                  run("liveCollection", extra=lambda s: [press(s, outcome="accepted")] if s in [12, 18] else []))
+            result = self.tally(*paths)["tie_break"]
+            for path in paths:
+                path.unlink()
             self.assertEqual(result["winner"], "liveCollection" if slips else "takeover")
             self.assertEqual(result["reason"], "fewer slips" if slips else "fewer steps across 12 and 18")
 
@@ -117,7 +159,7 @@ class TallyTests(unittest.TestCase):
                 row["elapsed_ms"] += 250
         path = self.directory / "two-runs"
         fixture(path, a + b)
-        rows = self.tally(path)["runs"]
+        rows = self.tally(path, ok=False)["runs"]
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1]["lookups"]["12"]["seconds"], 0.75)
 
@@ -163,7 +205,7 @@ class TallyTests(unittest.TestCase):
         path = self.directory / "text"
         fixture(path, run(extra=lambda s: [press(s)] if s == 9 else []))
         result = subprocess.run([str(SCRIPT), str(path)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("slips=1", result.stdout)
         self.assertIn("complete=yes", result.stdout)
         self.assertIn("8: 0 steps, 0.5 seconds", result.stdout)

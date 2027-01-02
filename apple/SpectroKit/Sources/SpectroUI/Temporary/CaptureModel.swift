@@ -49,7 +49,6 @@ extension CaptureEngineCalling {
     public var actionSurface: @MainActor () -> String = { "capture" }
     @ObservationIgnored private var input = "pointer"
     @ObservationIgnored private var inputSurface: String?
-    @ObservationIgnored private var lastScroll: ContinuousClock.Instant?
     public var scriptWaiting: Bool {
         state != .capturing(.scanning) && state != .capturing(.saving) &&
             (lockoutUntil.map { now() >= $0 } ?? true)
@@ -413,10 +412,9 @@ extension CaptureEngineCalling {
         onMove(CaptureMove(action: action, target: target, time: now(), surface: surface ?? actionSurface()))
     }
     public func scrolled() {
-        let time = now()
-        if lastScroll.map({ $0.duration(to: time) >= .milliseconds(300) }) ?? true { move("scroll", surface: "collection") }
-        lastScroll = time
+        move("scroll", surface: "collection")
     }
+    func clearSelection() { selection = nil }
     public func selectRow(_ row: Int64?) {
         let value = row.flatMap { rowByID[$0]?.id }
         guard value != selection else { return }
@@ -522,7 +520,7 @@ extension CaptureEngineCalling {
             let answer = CaptureActionResult(action: pending.action, ignored: false,
                 reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection,
                 input: pending.input, pressedAt: pending.pressedAt, recordedAt: pending.recordedAt,
-                waiting: pending.waiting, surface: pending.surface, step: pending.step)
+                waiting: pending.waiting && rejection != .saving && rejection != .scanInFlight, surface: pending.surface, step: pending.step)
             if silentCommands.remove(number) == nil { onAction(answer) }
         case let .captureStateChanged(value, row, isPaused):
             let previousPlace = place, wasPaused = paused, previousRow = currentRowID
@@ -563,7 +561,7 @@ extension CaptureEngineCalling {
             defaults.set(file, forKey: Self.rememberedPathKey)
             #endif
             collection = nil; rows = []; rowByID = [:]; currentRowID = nil
-            reviewRows = []; recents = []; selection = nil; discardNotice = nil; lastScroll = nil; cancelConfirmation()
+            reviewRows = []; recents = []; selection = nil; discardNotice = nil; cancelConfirmation()
             resumeAvailable = false; captured = 0; resetSamples()
             createdFolder = nil; creating = false; preflight = nil; waitingForAnswer = false
             if state != .quitting {
