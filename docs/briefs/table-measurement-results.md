@@ -42,7 +42,7 @@ Times are the 95th percentile in milliseconds unless the row says maximum. The l
 |---|---|---|---|---|---|
 | Search keystroke | p95 ≤ 100 ms | 98.8 | **115.5** | **279.2** | **263.4** |
 | Filter change | p95 ≤ 100 ms | **731.9** | **565.3** | **1,131.2** | **909.1** |
-| Sort | p95 ≤ 100 ms | **1,439.8** | **1,304.1** | **2,763.0** | **timed out on the first sort, 0 of 20 samples** |
+| Sort | p95 ≤ 100 ms | **1,439.8** | **1,304.1** | **2,763.0** | **timed out on the first counted sort, 0 of 20 samples** |
 | Select one row | p95 ≤ 100 ms | 15.5 | 15.3 | 53.0 | 24.6 |
 | Select a range | p95 ≤ 100 ms | 15.5 | 15.2 | 49.9 | 25.8 |
 | Select all rows | p95 ≤ 100 ms | 25.4 | **103.5** | 70.2 | 68.0 |
@@ -65,12 +65,13 @@ Times are the 95th percentile in milliseconds unless the row says maximum. The l
 
 How far to trust them:
 
-- **Filter and sort are settled.** They missed everywhere. In run 1 they ran before the load rose.
+- **Filter and sort are settled.** They missed everywhere. Even the fastest counted filter and sort on the M5 Max took several times the limit, and in run 1 both finished before the load jumped to 33.
 - **Search on the M5 Max is unsettled.** It was just inside the limit in one run and just outside in the other.
 - **Select all in run 2 is probably the busy Mac.** Run 1 took a quarter of the time.
-- **Paging and the main-thread figure on the M5 Max are inflated by other work** by an unknown amount. They are not needed for the decision.
-- **On macOS 15 the first sort blocked the main thread for 86 seconds.** The harness timed out and counted it as a miss. ADR-0006 named this hang as a risk.
-- The deliberate-delay check on GitHub's newest image missed its limits, as it should.
+- **Paging and the main-thread figure on the M5 Max may be inflated by other work.** No quiet run exists to compare them with. They are not needed for the decision.
+- **On macOS 15 the warm-up sort took 21 seconds, and the next one blocked the main thread for 86 seconds.** The harness timed out and counted it as a miss. ADR-0006 named `Table` hangs as a risk.
+- The deliberate-delay check on GitHub's newest image missed its limits, as it should. It did not run on macOS 15, because that job stopped at the sort timeout.
+- Both M5 Max logs repeat a macOS warning about 200 times, that the application "performed a reentrant operation in its NSTableView delegate". Whether SwiftUI or the harness causes it is not known.
 
 ## Decision rule and outcome
 

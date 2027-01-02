@@ -25,7 +25,7 @@
 | 3 | `68e5362` | — | 2 major | — | — | 1 major |
 | 4 | `b99dcde` | — | pass | pass | — | pass |
 
-Round 5 covered only GitHub's timing job, after its macOS 15 run failed on a real timed-out miss. The measurement reviewer read `1f1b02d` and found no blocker or major. Its two minor findings, that an expired run or a crash at the end could pass, are fixed in `3e2384d`. The job's check then accepted the real macOS 15 result and refused every altered case tried.
+Round 5 covered only GitHub's timing job, after its macOS 15 run failed on a real timed-out miss. The measurement reviewer read `1f1b02d` and found no blocker or major. Its two minor findings, that an expired run or a crash at the end could pass, are fixed in `3e2384d`. The job's check then accepted the real macOS 15 result and refused every altered case tried. The same reviewer then read `3e2384d` and the results page (`2a014ae`): no blocker or major, and every figure matched its source. Its corrections to the page's wording are applied.
 
 `core/spectro-store/src` and `core/spectro-engine/src` did not change after round 2.
 
