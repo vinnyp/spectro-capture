@@ -35,6 +35,8 @@ class TableSummaryTests(unittest.TestCase):
                                           measurementError=error, figures=figures))
             self.assertIn("maximum < 1000 ms | no verdict |", stopped)
         self.assertIn("| Main thread | — | — | 12 | maximum < 1000 ms | met |", text)
+        missed = self.summarize(dict(mainThreadLimitMet=False, longestMainThreadBlockMS=3966, figures=figures))
+        self.assertIn("Overall: missed\n", missed)
 
     def test_timeout_never_passes_partial_samples(self):
         for block, verdict in [(90, "no verdict (timed out)"), (101, "no verdict (timed out)")]:

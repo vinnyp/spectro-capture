@@ -64,7 +64,7 @@ def summarize(path):
     elif any(v not in ("met", "missed") for v in verdicts) or any(
             figures.get(name, {}).get("status") != "complete" for name in expected):
         parts.append("incomplete / not measured")
-    elif main_verdict != "met":
+    elif main_verdict == "no verdict":
         parts.append("incomplete (main thread not measured)")
     print(f"Overall: {'; '.join(parts) if parts else 'met'}\n")
 
