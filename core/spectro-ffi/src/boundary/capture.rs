@@ -217,6 +217,7 @@ pub struct LoadedRow {
     pub code: String,
     pub name: Option<String>,
     pub state: ItemState,
+    pub settled: bool,
     pub color: Option<RowColor>,
 }
 impl From<e::LoadedRow> for LoadedRow {
@@ -227,6 +228,7 @@ impl From<e::LoadedRow> for LoadedRow {
             code: v.item.code,
             name: v.item.name,
             state: v.item.state.into(),
+            settled: v.item.settled,
             color: v.color.map(Into::into),
         }
     }
@@ -310,5 +312,78 @@ mod tests {
         assert!(!cannot_show(vec![0.; 3], None).unwrap());
         assert!(cannot_show(vec![0.; 2], None).is_err());
         assert!(cannot_show(vec![f64::NAN; 3], None).is_err());
+    }
+}
+
+values!(CapturePlace, c::Place, Queue, Review);
+values!(
+    FlagUnchangedReason,
+    e::FlagUnchanged,
+    StillWaiting,
+    AlreadySetAside
+);
+values!(
+    SetAsideCause,
+    cat::SetAsideCause,
+    SkippedMidSet,
+    FlaggedDamaged,
+    FlaggedAfterCapture
+);
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SetAsideRow {
+    pub item_id: i64,
+    pub code: String,
+    pub name: Option<String>,
+    pub settled: bool,
+    pub latest_cause: SetAsideCause,
+    pub attempts: i64,
+    pub samples_kept: i64,
+}
+impl From<cat::SetAsideRow> for SetAsideRow {
+    fn from(v: cat::SetAsideRow) -> Self {
+        Self {
+            item_id: v.item_id,
+            code: v.code,
+            name: v.name,
+            settled: v.settled,
+            latest_cause: v.latest_cause.into(),
+            attempts: v.attempts,
+            samples_kept: v.samples_kept,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub enum CaptureCommand {
+    Trigger { row: i64 },
+    Save { row: i64 },
+    Retake { row: i64, index: u8 },
+    Pause,
+    Resume,
+    Skip { row: i64 },
+    Flag,
+    ChooseReview { row: i64 },
+    LeaveSetAside { row: i64 },
+    LeaveAllSetAside,
+    ReviewNow,
+    LeaveReview,
+    End,
+}
+impl From<CaptureCommand> for e::CaptureCommand {
+    fn from(v: CaptureCommand) -> Self {
+        match v {
+            CaptureCommand::Trigger { row } => Self::Trigger { row },
+            CaptureCommand::Save { row } => Self::Save { row },
+            CaptureCommand::Retake { row, index } => Self::Retake { row, index },
+            CaptureCommand::Pause => Self::Pause,
+            CaptureCommand::Resume => Self::Resume,
+            CaptureCommand::Skip { row } => Self::Skip { row },
+            CaptureCommand::Flag => Self::Flag,
+            CaptureCommand::ChooseReview { row } => Self::ChooseReview { row },
+            CaptureCommand::LeaveSetAside { row } => Self::LeaveSetAside { row },
+            CaptureCommand::LeaveAllSetAside => Self::LeaveAllSetAside,
+            CaptureCommand::ReviewNow => Self::ReviewNow,
+            CaptureCommand::LeaveReview => Self::LeaveReview,
+            CaptureCommand::End => Self::End,
+        }
     }
 }

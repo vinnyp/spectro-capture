@@ -430,6 +430,8 @@ fn pause_drops_one_sample_once_cancels_inflight_and_excludes_paused_time() {
     h.start();
     h.sample(1);
     h.act(CaptureCommand::Trigger { row: 1 });
+    // Take this scan's timer out of the queue, or the next scan's wait would find it.
+    h.wait(spectro_device_sim::DEMO_SCAN_CYCLE);
     let n = number();
     h.engine.command(n, CaptureCommand::Pause).unwrap();
     assert_eq!(

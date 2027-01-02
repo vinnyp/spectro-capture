@@ -280,6 +280,7 @@ pub struct SetAsideRow {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteProgress {
+    pub summary: Option<CaptureSummary>,
     pub status: SessionStatus,
     pub remembered_item_id: Option<i64>,
 }
@@ -287,4 +288,11 @@ pub struct WriteProgress {
 pub struct SavedSet {
     pub reading_id: i64,
     pub progress: WriteProgress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSummary {
+    pub captured: i64,
+    pub elapsed_ms: i64,
+    pub chain_captured: i64,
 }

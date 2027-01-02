@@ -169,6 +169,14 @@ public struct CaptureRootView: View {
             } else {
                 readyOffer
             }
+            if let message = model.discardNotice {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(message.headline)
+                    Text(message.body)
+                }.accessibilityElement(children: .ignore)
+                    .accessibilityLabel(message.headline).accessibilityValue(message.body)
+                    .accessibilityIdentifier("samples-discarded")
+            }
             if model.state != .blocked {
                 ForEach(model.readinessNotices, id: \.id) { message in
                     VStack(alignment: .leading, spacing: 4) {

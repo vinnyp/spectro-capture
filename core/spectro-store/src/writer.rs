@@ -428,16 +428,6 @@ impl Writer {
         elapsed_ms: i64,
         guard_count: i64,
         at: &str,
-    ) -> Result<()> {
-        self.end_session_with_summary(id, elapsed_ms, guard_count, at)
-            .map(|_| ())
-    }
-    pub fn end_session_with_summary(
-        &mut self,
-        id: i64,
-        elapsed_ms: i64,
-        guard_count: i64,
-        at: &str,
     ) -> Result<crate::CaptureSummary> {
         self.identity.check()?;
         verify(&self.connection)?;
@@ -490,7 +480,7 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
         write: impl FnOnce(&Transaction<'_>, &Session, Option<SaveStep>) -> Result<Remember>,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
+    ) -> Result<WriteProgress> {
         let (fail_at, commit_fault) = self.take_faults();
         self.identity.check()?;
         verify(&self.connection)?;
@@ -501,7 +491,7 @@ impl Writer {
         let session = active_session(&tx, session_id, elapsed_ms)?;
         let before = progress_stamp(&tx, session_id)?;
         let target = write(&tx, &session, fail_at)?;
-        let progress = finish_progress(&tx, &session, elapsed_ms, at, target, fail_at)?;
+        let mut progress = finish_progress(&tx, &session, elapsed_ms, at, target, fail_at)?;
         let summary = if progress.status == SessionStatus::Complete {
             Some(capture_summary(&tx, session_id)?)
         } else {
@@ -519,7 +509,8 @@ impl Writer {
             },
             commit_fault,
         )?;
-        Ok((progress, summary))
+        progress.summary = summary;
+        Ok(progress)
     }
     pub fn set_aside(
         &mut self,
@@ -530,18 +521,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.set_aside_with_summary(session, item, cause, samples, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn set_aside_with_summary(
-        &mut self,
-        session: i64,
-        item: i64,
-        cause: SetAsideCause,
-        samples: &[Sample],
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
             let (state, settled) = item_state(tx, session, item)?;
             let selected: bool = tx.query_row("SELECT remembered_in_review AND remembered_item_id=?2 FROM collection WHERE id=?1", params![session.collection_id,item], |r| r.get::<_,Option<bool>>(0))?.unwrap_or(false);
@@ -582,16 +561,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.flag_after_capture_with_summary(session, item, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn flag_after_capture_with_summary(
-        &mut self,
-        session: i64,
-        item: i64,
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
             require_item(tx, session, item, "captured", false)?;
             if tx.execute("UPDATE reading SET is_current=0 WHERE item_id=?1 AND is_current=1", [item])? != 1 {
@@ -612,16 +581,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.skip_pending_with_summary(session, item, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn skip_pending_with_summary(
-        &mut self,
-        session: i64,
-        item: i64,
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, _| {
             require_item(tx, session, item, "pending", false)?;
             Ok(Remember::Next(item))
@@ -634,16 +593,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.choose_review_with_summary(session, item, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn choose_review_with_summary(
-        &mut self,
-        session: i64,
-        item: Option<i64>,
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, _| {
             if let Some(item) = item
                 && item_state(tx, session, item)?.0 != "set_aside"
@@ -660,16 +609,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.leave_set_aside_with_summary(session, item, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn leave_set_aside_with_summary(
-        &mut self,
-        session: i64,
-        item: i64,
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
             require_item(tx, session, item, "set_aside", false)?;
             tx.execute("UPDATE item SET settled=1 WHERE id=?1", [item])?;
@@ -684,15 +623,6 @@ impl Writer {
         elapsed_ms: i64,
         at: &str,
     ) -> Result<WriteProgress> {
-        self.leave_all_set_aside_with_summary(session, elapsed_ms, at)
-            .map(|(progress, _)| progress)
-    }
-    pub fn leave_all_set_aside_with_summary(
-        &mut self,
-        session: i64,
-        elapsed_ms: i64,
-        at: &str,
-    ) -> Result<(WriteProgress, Option<crate::CaptureSummary>)> {
         self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
             let selected: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM collection c JOIN item i ON i.id=c.remembered_item_id WHERE c.id=?1 AND c.remembered_in_review=1 AND i.state='set_aside' AND i.settled=0)", [session.collection_id], |r| r.get(0))?;
             if tx.execute("UPDATE item SET settled=1 WHERE collection_id=?1 AND state='set_aside' AND settled=0", [session.collection_id])? == 0 {
@@ -703,14 +633,6 @@ impl Writer {
         })
     }
     pub fn save_set(&mut self, input: &Reading, elapsed_ms: i64) -> Result<SavedSet> {
-        self.save_set_with_summary(input, elapsed_ms)
-            .map(|(saved, _)| saved)
-    }
-    pub fn save_set_with_summary(
-        &mut self,
-        input: &Reading,
-        elapsed_ms: i64,
-    ) -> Result<(SavedSet, Option<crate::CaptureSummary>)> {
         let (fail_at, commit_fault) = self.take_faults();
         self.identity.check()?;
         verify(&self.connection)?;
@@ -794,7 +716,7 @@ impl Writer {
         } else {
             Remember::Next(input.item_id)
         };
-        let progress = finish_progress(
+        let mut progress = finish_progress(
             &tx,
             &session,
             elapsed_ms,
@@ -809,13 +731,11 @@ impl Writer {
         };
         fault(fail_at, SaveStep::BeforeCommit)?;
         commit_checked(tx, &self.identity, CommitProbe::Reading(id), commit_fault)?;
-        Ok((
-            SavedSet {
-                reading_id: id,
-                progress,
-            },
-            summary,
-        ))
+        progress.summary = summary;
+        Ok(SavedSet {
+            reading_id: id,
+            progress,
+        })
     }
 }
 fn build(path: &Path, _refuse_schema: bool) -> Result<()> {
@@ -1269,6 +1189,7 @@ fn finish_progress(
     }
     fault(fail_at, SaveStep::Completion)?;
     Ok(WriteProgress {
+        summary: None,
         status: if complete {
             SessionStatus::Complete
         } else {

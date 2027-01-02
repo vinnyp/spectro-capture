@@ -798,3 +798,14 @@ fn a_settled_row_can_be_chosen_and_scanned_again() {
     assert_eq!(collection.items[0].state, ItemState::Captured);
     assert!(collection.remembered_in_review);
 }
+
+#[test]
+fn completion_progress_contains_its_transaction_summary() {
+    let (_dir, mut w, _collection, items, session) = setup();
+    w.save_set(&reading(items[0], session), 20).unwrap();
+    let saved = w.save_set(&reading(items[1], session), 42).unwrap();
+    let summary = saved.progress.summary.unwrap();
+    assert_eq!(summary.captured, 2);
+    assert_eq!(summary.elapsed_ms, 42);
+    assert_eq!(summary.chain_captured, 2);
+}

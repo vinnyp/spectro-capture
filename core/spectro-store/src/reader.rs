@@ -19,12 +19,7 @@ pub struct CollectionSummary {
     pub resume_available: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaptureSummary {
-    pub captured: i64,
-    pub elapsed_ms: i64,
-    pub chain_captured: i64,
-}
+pub use spectro_catalog::CaptureSummary;
 
 /// Independent read-only connection. Multi-query reads share a short snapshot.
 pub struct Reader {

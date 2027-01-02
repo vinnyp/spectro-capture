@@ -494,7 +494,7 @@ impl Loop {
                 }
                 self.saving = None;
                 match answer {
-                    Ok(Answer::Progress(progress, summary)) => {
+                    Ok(Answer::Progress(progress)) => {
                         use crate::{capture::QueueMove, store_worker::CaptureWrite};
                         let capture = self.capture.as_mut().unwrap();
                         let preserve = match action {
@@ -565,7 +565,7 @@ impl Loop {
                                 self.clock.now(),
                             );
                         }
-                        if let Some(summary) = summary {
+                        if let Some(summary) = progress.summary {
                             self.cancel_scan();
                             if let Some((row, count)) = discarded {
                                 self.emit(EngineEvent::SamplesDiscarded {

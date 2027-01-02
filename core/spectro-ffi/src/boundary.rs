@@ -419,6 +419,28 @@ pub enum ConnectionFailure {
 }
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum EngineEvent {
+    CommandAnswered {
+        number: u64,
+        rejection: Option<Rejection>,
+    },
+    CaptureStateChanged {
+        place: CapturePlace,
+        current_row: Option<i64>,
+        paused: bool,
+    },
+    ReviewListChanged {
+        rows: Vec<SetAsideRow>,
+    },
+    FlagUnchanged {
+        row: i64,
+        reason: FlagUnchangedReason,
+    },
+    SessionSummary {
+        collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
+    },
     FileReady {
         path: String,
         collections: Vec<CollectionSummary>,
@@ -469,6 +491,7 @@ pub enum EngineEvent {
     },
     SamplesDiscarded {
         row: i64,
+        count: u8,
         reason: DiscardReason,
     },
     SavingRow {
@@ -611,8 +634,9 @@ impl From<e::EngineEvent> for EngineEvent {
                 accepted,
                 needed,
             },
-            e::EngineEvent::SamplesDiscarded { row, reason, .. } => Self::SamplesDiscarded {
+            e::EngineEvent::SamplesDiscarded { row, count, reason } => Self::SamplesDiscarded {
                 row,
+                count,
                 reason: reason.into(),
             },
             e::EngineEvent::SavingRow { row } => Self::SavingRow { row },
@@ -724,11 +748,37 @@ impl From<e::EngineEvent> for EngineEvent {
             },
             e::EngineEvent::Fatal => Self::Fatal,
             e::EngineEvent::Shutdown => Self::Shutdown,
-            e::EngineEvent::CommandAnswered { .. }
-            | e::EngineEvent::CaptureStateChanged { .. }
-            | e::EngineEvent::ReviewListChanged { .. }
-            | e::EngineEvent::FlagUnchanged { .. }
-            | e::EngineEvent::SessionSummary { .. } => unreachable!("engine-only event"),
+            e::EngineEvent::CommandAnswered { number, rejection } => Self::CommandAnswered {
+                number,
+                rejection: rejection.map(Into::into),
+            },
+            e::EngineEvent::CaptureStateChanged {
+                place,
+                current_row,
+                paused,
+            } => Self::CaptureStateChanged {
+                place: place.into(),
+                current_row,
+                paused,
+            },
+            e::EngineEvent::ReviewListChanged { rows } => Self::ReviewListChanged {
+                rows: rows.into_iter().map(Into::into).collect(),
+            },
+            e::EngineEvent::FlagUnchanged { row, reason } => Self::FlagUnchanged {
+                row,
+                reason: reason.into(),
+            },
+            e::EngineEvent::SessionSummary {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            } => Self::SessionSummary {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            },
         }
     }
 }
@@ -739,16 +789,6 @@ pub trait EngineListener: Send + Sync {
 struct Listener(Arc<dyn EngineListener>);
 impl e::EngineSink for Listener {
     fn on_event(&self, event: e::EngineEvent) {
-        if matches!(
-            event,
-            e::EngineEvent::CommandAnswered { .. }
-                | e::EngineEvent::CaptureStateChanged { .. }
-                | e::EngineEvent::ReviewListChanged { .. }
-                | e::EngineEvent::FlagUnchanged { .. }
-                | e::EngineEvent::SessionSummary { .. }
-        ) {
-            return;
-        }
         self.0.on_event(event.into());
     }
 }
@@ -776,21 +816,15 @@ impl std::fmt::Display for EngineError {
 impl std::error::Error for EngineError {}
 #[derive(uniffi::Object)]
 pub struct CaptureEngine {
-    command_number: std::sync::atomic::AtomicU64,
     engine: e::Engine,
 }
 impl CaptureEngine {
-    fn next_command(&self) -> u64 {
-        self.command_number
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    }
     fn create(
         device: Arc<dyn ForeignDevice>,
         listener: Arc<dyn EngineListener>,
         clock: Arc<dyn d::Clock>,
     ) -> Self {
         Self {
-            command_number: std::sync::atomic::AtomicU64::new(1),
             engine: e::Engine::new(clock, Arc::new(Listener(listener)), move |sink| {
                 Arc::new(Adapter {
                     device,
@@ -851,31 +885,15 @@ impl CaptureEngine {
     #[uniffi::constructor]
     pub fn demo(listener: Arc<dyn EngineListener>) -> Self {
         Self {
-            command_number: std::sync::atomic::AtomicU64::new(1),
             engine: e::Engine::demo(
                 Arc::new(d::RealClock::default()),
                 Arc::new(Listener(listener)),
             ),
         }
     }
-    pub fn end_session(&self) -> Result<(), EngineError> {
+    pub fn command(&self, number: u64, command: CaptureCommand) -> Result<(), EngineError> {
         self.engine
-            .end_session(self.next_command())
-            .map_err(Into::into)
-    }
-    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
-        self.engine
-            .save_row(row, self.next_command())
-            .map_err(Into::into)
-    }
-    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
-        self.engine
-            .retake_sample(row, index, self.next_command())
-            .map_err(Into::into)
-    }
-    pub fn trigger(&self, row: i64) -> Result<(), EngineError> {
-        self.engine
-            .trigger(row, self.next_command())
+            .command(number, command.into())
             .map_err(Into::into)
     }
     pub fn shutdown(&self) -> Result<(), EngineError> {
@@ -942,7 +960,6 @@ mod controls {
             clock: Arc<TestClock>,
         ) -> Self {
             Self {
-                command_number: std::sync::atomic::AtomicU64::new(1),
                 engine: e::Engine::demo(clock.clock.clone(), Arc::new(Listener(listener))),
             }
         }
@@ -974,5 +991,39 @@ mod controls {
             )
         }))
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod capture_boundary_tests {
+    use super::*;
+    #[test]
+    fn forwards_numbered_answers_and_discard_counts() {
+        let answer: EngineEvent = e::EngineEvent::CommandAnswered {
+            number: 92,
+            rejection: Some(e::Rejection::Paused),
+        }
+        .into();
+        assert!(matches!(
+            answer,
+            EngineEvent::CommandAnswered {
+                number: 92,
+                rejection: Some(Rejection::Paused)
+            }
+        ));
+        let discard: EngineEvent = e::EngineEvent::SamplesDiscarded {
+            row: 7,
+            count: 2,
+            reason: e::DiscardReason::Paused,
+        }
+        .into();
+        assert!(matches!(
+            discard,
+            EngineEvent::SamplesDiscarded {
+                row: 7,
+                count: 2,
+                reason: DiscardReason::Paused
+            }
+        ));
     }
 }

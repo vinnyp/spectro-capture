@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Cue: CaseIterable, Sendable { case sampleAccepted, rowSaved, pressRejected, stopped }
+public enum Cue: CaseIterable, Sendable { case sampleAccepted, rowSaved, pressRejected, stopped, samplesDiscarded }
 /// Plays capture feedback without waiting for the instrument.
 @MainActor public protocol CuePlaying { func play(_ cue: Cue) }
 /// Announces capture state without moving keyboard focus.

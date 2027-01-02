@@ -74,7 +74,7 @@ pub(crate) enum Answer {
         remembered: Option<i64>,
         complete: Option<s::CaptureSummary>,
     },
-    Progress(c::WriteProgress, Option<s::CaptureSummary>),
+    Progress(c::WriteProgress),
     ReviewList(Vec<c::SetAsideRow>),
     Ended(s::CaptureSummary),
     Done,
@@ -221,11 +221,11 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     Ok(Answer::Started(c, session))
                 }
                 Job::Save { reading, elapsed } => {
-                    let (saved, summary) = w.save_set_with_summary(&reading, elapsed)?;
+                    let saved = w.save_set(&reading, elapsed)?;
                     w.path_is_current()?;
                     Ok(Answer::Saved {
                         remembered: saved.progress.remembered_item_id,
-                        complete: summary,
+                        complete: saved.progress.summary,
                     })
                 }
                 Job::ReviewList(id) => Ok(Answer::ReviewList(w.reader()?.set_aside_list(id)?)),
@@ -235,28 +235,22 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     elapsed,
                     at,
                 } => {
-                    let (progress, summary) = match action {
-                        CaptureWrite::Skip(row) => {
-                            w.skip_pending_with_summary(session, row, elapsed, &at)?
-                        }
+                    let progress = match action {
+                        CaptureWrite::Skip(row) => w.skip_pending(session, row, elapsed, &at)?,
                         CaptureWrite::SetAside(row, cause, samples) => {
-                            w.set_aside_with_summary(session, row, cause, &samples, elapsed, &at)?
+                            w.set_aside(session, row, cause, &samples, elapsed, &at)?
                         }
                         CaptureWrite::FlagSaved(row) => {
-                            w.flag_after_capture_with_summary(session, row, elapsed, &at)?
+                            w.flag_after_capture(session, row, elapsed, &at)?
                         }
-                        CaptureWrite::Choose(row) => {
-                            w.choose_review_with_summary(session, row, elapsed, &at)?
-                        }
+                        CaptureWrite::Choose(row) => w.choose_review(session, row, elapsed, &at)?,
                         CaptureWrite::Leave(row) => {
-                            w.leave_set_aside_with_summary(session, row, elapsed, &at)?
+                            w.leave_set_aside(session, row, elapsed, &at)?
                         }
-                        CaptureWrite::LeaveAll => {
-                            w.leave_all_set_aside_with_summary(session, elapsed, &at)?
-                        }
+                        CaptureWrite::LeaveAll => w.leave_all_set_aside(session, elapsed, &at)?,
                     };
                     w.path_is_current()?;
-                    Ok(Answer::Progress(progress, summary))
+                    Ok(Answer::Progress(progress))
                 }
                 Job::EndSession {
                     id,
@@ -264,7 +258,7 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     guard,
                     at,
                 } => {
-                    let summary = w.end_session_with_summary(id, elapsed, guard, &at)?;
+                    let summary = w.end_session(id, elapsed, guard, &at)?;
                     w.path_is_current()?;
                     Ok(Answer::Ended(summary))
                 }

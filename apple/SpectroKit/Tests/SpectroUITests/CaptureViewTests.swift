@@ -14,16 +14,24 @@ import SystemSeamsTesting
     func connect(device: String, initiator: Initiator) throws { calls.append("connect:\(device)") }
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
-    func saveRow(row: Int64) throws { calls.append("save:\(row)") }
-    func retakeSample(row: Int64, index: UInt8) throws { calls.append("retake:\(row):\(index)") }
-    func trigger(row: Int64) throws { presses += 1 }
+    func command(number: UInt64, command: CaptureCommand) throws {
+        switch command {
+        case let .save(row): calls.append("save:\(row)")
+        case let .retake(row, index): calls.append("retake:\(row):\(index)")
+        case .trigger: presses += 1
+        default: break
+        }
+    }
     func loadCollection(id: Int64) throws { calls.append("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}
     func prepareToQuit() throws {}
 }
 
+@MainActor final class ViewTime { var now = ContinuousClock.now }
+
 @MainActor final class ViewFixture {
+    let time = ViewTime()
     let engine = ViewEngine()
     let model: CaptureModel
     let suite = "CaptureViewTests.\(UUID())"
@@ -33,7 +41,7 @@ import SystemSeamsTesting
         model = CaptureModel(engine: engine,
             facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
             cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(),
-            home: root, support: root, defaults: UserDefaults(suiteName: suite)!)
+            home: root, support: root, defaults: UserDefaults(suiteName: suite)!, now: { [time] in time.now })
     }
     func ready(count: Int = 12, resume: Bool = false) {
         model.consume(.fileReady(path: "/tmp/synthetic.sqlite", collections: [
@@ -43,7 +51,7 @@ import SystemSeamsTesting
             samplesPerRow: 3, scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: 2),
             rows: (1...count).map { index in LoadedRow(id: Int64(index), position: Int64(index),
                 code: "B-\(String(format: "%03d", index))", name: "Synthetic swatch \(index)",
-                state: index == 1 ? .captured : .pending, color: index == 1 ? Self.color : nil) }, resumeAvailable: resume))
+                state: index == 1 ? .captured : .pending, settled: false, color: index == 1 ? Self.color : nil) }, resumeAvailable: resume))
     }
     static let color = RowColor(l: 55, a: 84, b: 66, c: 106.8, h: 38.2, xyz: [60, 30, 5], outsideSrgb: true)
     func capturing() {
@@ -126,7 +134,7 @@ import SystemSeamsTesting
         let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
         await host.settleAsync()
         fixture.capturing(); await host.settleAsync()
-        #expect(fixture.model.shortcuts == [CaptureShortcut(key: "Return", requiresCaptureFocus: true)])
+        #expect(fixture.model.shortcuts == ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period", "Shift-Command-E"].map { CaptureShortcut(key: $0, requiresCaptureFocus: true) })
         try await host.key(); #expect(fixture.engine.presses == 1)
         try await host.key(repeatEvent: true); #expect(fixture.engine.presses == 1)
         try await host.key(); #expect(fixture.engine.presses == 2)
@@ -535,6 +543,7 @@ extension CaptureViewTests {
             fixture.model.consume(.sampleAccepted(row: 2, index: 2, color: ViewFixture.color, accepted: 3, needed: 3))
             await host.settleAsync()
             #expect(host.text(try #require(host.find("counter")), "accessibilityValue") == "All samples taken")
+            fixture.time.now += .milliseconds(500)
             try await host.key(); #expect(fixture.engine.calls.last == "save:2")
             try host.press("save"); #expect(fixture.engine.calls.filter { $0 == "save:2" }.count == 2)
             fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()

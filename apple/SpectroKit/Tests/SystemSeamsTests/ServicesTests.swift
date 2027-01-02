@@ -10,6 +10,7 @@ import SystemSeamsTesting
     let expected: [(Cue, Double, Double, Int)] = [
         (.sampleAccepted, 0.080, 1_200, 1), (.rowSaved, 0.180, 1_800, 2),
         (.pressRejected, 0.150, 420, 3), (.stopped, 0.330, 700, 2),
+        (.samplesDiscarded, 0.250, 950, 1),
     ]
     var signatures: [(Double, Double, [Bool])] = []
     for (cue, duration, frequency, pulseCount) in expected {
@@ -70,8 +71,8 @@ private func power(_ samples: [Double], at frequency: Double, rate: Double) -> D
     #expect(loaded == Cue.allCases.map { CuePCM($0).wav })
     player.play(.sampleAccepted)
     player.play(.stopped)
-    #expect(loaded.count == 4)
-    #expect(outputs.map(\.plays) == [1, 0, 0, 1])
+    #expect(loaded.count == 5)
+    #expect(outputs.map(\.plays) == [1, 0, 0, 1, 0])
     #expect(outputs.allSatisfy { $0.stops == 2 })
     let unavailable = SystemCuePlayer { _ in nil }
     for cue in Cue.allCases { unavailable.play(cue) }

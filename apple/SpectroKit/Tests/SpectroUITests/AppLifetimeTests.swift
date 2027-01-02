@@ -12,9 +12,7 @@ import Testing
     func connect(device: String, initiator: Initiator) throws {}
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws {}
-    func saveRow(row: Int64) throws {}
-    func retakeSample(row: Int64, index: UInt8) throws {}
-    func trigger(row: Int64) throws {}
+    func command(number: UInt64, command: CaptureCommand) throws {}
     func loadCollection(id: Int64) throws {}
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}
