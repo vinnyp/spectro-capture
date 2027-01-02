@@ -4,6 +4,7 @@ import SpectroCore
 // Slice 6 and slice 10 replace this wording with the complete recovery flows.
 public enum TemporaryCopy {
     public static let lockout = "Wait a moment before pressing again."
+    public static let answerFirst = "Answer the question on screen first."
     public static let unavailable = "That action isn't available here."
     public static let captureFocusRequired = "Choose the scanning area to use capture shortcuts."
     public static let resumed = "Scanning resumed."

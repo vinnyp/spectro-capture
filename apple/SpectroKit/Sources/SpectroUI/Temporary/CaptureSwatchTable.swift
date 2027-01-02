@@ -9,6 +9,13 @@ struct CaptureSwatchTable: View {
     let currentRowID: Int64?
     let display: DisplayGamut?
     var rowBuilt: ((Int64) -> Void)?
+    var selection: Binding<Int64?> = .constant(nil)
+    var scrollTo: Int64? = nil
+    var followsCurrent = false
+    var savedRevision = 0
+    var scrollRevision = 0
+    @State private var browsing = false
+    @State private var requested: Int64?
     @Environment(\.colorScheme) private var scheme
 
     private func chip(_ row: CaptureRow) -> some View {
@@ -17,7 +24,7 @@ struct CaptureSwatchTable: View {
     }
 
     var body: some View {
-        Table(rows) {
+        Table(rows, selection: selection) {
             TableColumn("") { row in chip(row) }.width(128)
             TableColumn("Code") { row in CaptureCodeCell(row: row, display: display) }.width(min: 80, ideal: 100)
             TableColumn("Name") { row in Text(row.name ?? "") }.width(min: 100, ideal: 130)
@@ -26,12 +33,20 @@ struct CaptureSwatchTable: View {
             TableColumn("C*") { row in CaptureNumberCell(row: row, component: .c) }.width(55).alignment(.trailing)
             TableColumn("h°") { row in CaptureNumberCell(row: row, component: .h) }.width(55).alignment(.trailing)
         }
+        .tint(DesignTokens.color("selection", scheme))
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .scrollContentBackground(.hidden)
         .background(DesignTokens.color("content", scheme))
         .accessibilityLabel(TemporaryCopy.swatchTable)
         .accessibilityIdentifier("swatch-table")
-        .background(TableViewport(row: rows.firstIndex { $0.id == currentRowID }))
+        .background(TableViewport(row: rows.firstIndex { $0.id == requested }, revision: (followsCurrent ? savedRevision : 0) &+ scrollRevision) { browsing = true })
+        .onAppear { requested = scrollTo ?? (followsCurrent ? currentRowID : nil) }
+        .onChange(of: scrollTo) { if let scrollTo { browsing = true; requested = scrollTo } }
+        .onChange(of: scrollRevision) { browsing = true; requested = scrollTo }
+        .onChange(of: followsCurrent) { if followsCurrent { browsing = false; requested = currentRowID } }
+        .onChange(of: selection.wrappedValue) { browsing = true }
+        .onChange(of: currentRowID) { if followsCurrent && !browsing { requested = currentRowID } }
+        .onChange(of: savedRevision) { if followsCurrent { browsing = false; requested = currentRowID } }
     }
 }
 
@@ -86,12 +101,25 @@ private struct CaptureNumberCell: View {
 // visible through its AppKit viewport, without changing selection or animating.
 private struct TableViewport: NSViewRepresentable {
     let row: Int?
+    let revision: Int
+    let userScrolled: () -> Void
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {
-        if view.row != row { view.row = row; view.scroll() }
+        view.userScrolled = userScrolled
+        if view.row != row || view.revision != revision { view.row = row; view.revision = revision; view.scroll() }
     }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop() }
     final class Probe: NSView {
         var row: Int?
+        var revision = -1
+        var userScrolled: (() -> Void)?
+        var monitor: Any?
+        var liveScroll: NSObjectProtocol?
+        weak var table: NSTableView?
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
+            if let liveScroll { NotificationCenter.default.removeObserver(liveScroll) }; liveScroll = nil
+        }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); scroll() }
         func scroll() {
             DispatchQueue.main.async { [weak self] in
@@ -104,6 +132,24 @@ private struct TableViewport: NSViewRepresentable {
                 var ancestor = superview
                 while let view = ancestor {
                     if let table = table(in: view) {
+                        self.table = table
+                        if liveScroll == nil, let scrollView = table.enclosingScrollView {
+                            liveScroll = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification,
+                                object: scrollView, queue: .main) { [weak self] _ in
+                                    MainActor.assumeIsolated { self?.userScrolled?() }
+                                }
+                        }
+                        if monitor == nil {
+                            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                                MainActor.assumeIsolated {
+                                    if let self, let table = self.table, event.window === self.window,
+                                       table.enclosingScrollView?.bounds.contains(table.enclosingScrollView!.convert(event.locationInWindow, from: nil)) == true {
+                                        self.userScrolled?()
+                                    }
+                                }
+                                return event
+                            }
+                        }
                         // The design leaves this heading blank; SwiftUI drops a label set on it.
                         table.tableColumns[0].headerCell.setAccessibilityLabel(TemporaryCopy.colorColumn)
                         if let row, row < table.numberOfRows { table.scrollRowToVisible(row) }

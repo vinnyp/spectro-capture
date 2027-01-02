@@ -23,6 +23,9 @@ extension CaptureEngine: CaptureEngineCalling {}
     public private(set) var reviewRows: [SetAsideRow] = []
     public private(set) var recents: [CaptureRow] = []
     public private(set) var selection: Int64?
+    public private(set) var shortcutNotice: String?
+    public private(set) var savedRevision = 0
+    public private(set) var scrollRevision = 0
     public private(set) var confirmation: CaptureNotice?
     public private(set) var discardNotice: CaptureNotice?
     public var onAction: @MainActor (CaptureActionResult) -> Void = { _ in }
@@ -128,13 +131,28 @@ extension CaptureEngine: CaptureEngineCalling {}
             guard key.hasPrefix("Command-"), let index = UInt8(key.dropFirst(8)), (1...5).contains(index) else { return }
             action = .retake(row: currentRowID ?? 0, index: index)
         }
-        guard captureFocused, shortcuts.contains(where: { $0.key == key }) else {
-            report(action, ignored: true, reason: captureFocused ? TemporaryCopy.unavailable : TemporaryCopy.captureFocusRequired)
+        // Outside a session these are ordinary keys.
+        guard state.isCapturing else { return }
+        guard captureFocused else {
+            shortcutNotice = TemporaryCopy.captureFocusRequired
+            report(action, ignored: true, reason: TemporaryCopy.captureFocusRequired)
+            return
+        }
+        if rejectQuestion(action) { return }
+        if key == "Return", paused { send(.trigger(row: currentRowID ?? 0)); return }
+        guard shortcuts.contains(where: { $0.key == key }) else {
+            report(action, ignored: true, reason: TemporaryCopy.unavailable)
             return
         }
         if key == "Shift-Command-E" { offerEnd() }
         else if key == "Return" { primaryAction() }
         else { send(action) }
+    }
+    public var canSwitchSeamVersion: Bool {
+        switch state {
+        case .capturing, .halted, .quitting, .fatal: false
+        default: true
+        }
     }
     public var canStart: Bool { state == .ready && device == .connected && collection != nil && !waitingForAnswer }
     public var canChooseCollection: Bool { state == .ready && !waitingForAnswer }
@@ -230,7 +248,12 @@ extension CaptureEngine: CaptureEngineCalling {}
             choosePlace(path == suggestedPath ? nil : path.deletingLastPathComponent())
         } else { openOther(path) }
     }
-    public func closeFinished() { if state == .finished { state = .ready; recents = []; endedEarly = false } }
+    public func closeFinished() {
+        guard state == .finished else { return }
+        state = .ready; recents = []; endedEarly = false
+        // Read it again, so what's left is offered from where the next session starts.
+        if let collection { loadCollection(collection.id) }
+    }
     /// Developer only: goes back to the place choice. The file itself is left alone.
     public func chooseAnotherPlace() {
         guard state == .ready || isFileRefusal else { return }
@@ -264,6 +287,13 @@ extension CaptureEngine: CaptureEngineCalling {}
         pendingCommands[number] = CaptureActionResult(action: command, ignored: false, reason: nil, currentRow: currentRowID, rejection: nil)
         invoke { try engine.command(number: number, command: command) }
     }
+    /// A question on screen hides the swatch, so nothing scans or moves on behind it.
+    private func rejectQuestion(_ action: CaptureCommand) -> Bool {
+        guard confirmation != nil else { return false }
+        cues.play(.pressRejected); announce(TemporaryCopy.answerFirst)
+        report(action, ignored: true, reason: TemporaryCopy.answerFirst)
+        return true
+    }
     private func rejectLockout(_ action: CaptureCommand) -> Bool {
         guard let lockoutUntil, now() < lockoutUntil else { return false }
         cues.play(.pressRejected); announce(TemporaryCopy.lockout)
@@ -273,13 +303,14 @@ extension CaptureEngine: CaptureEngineCalling {}
     public func press() {
         let action = CaptureCommand.trigger(row: currentRowID ?? 0)
         guard state.isCapturing, let row = currentRowID else { report(action, ignored: true, reason: TemporaryCopy.unavailable); return }
-        if rejectLockout(action) { return }
+        if rejectQuestion(action) { return }
+        if !paused && rejectLockout(action) { return }
         send(.trigger(row: row))
     }
     public func saveAndContinue() {
         let action = CaptureCommand.save(row: currentRowID ?? 0)
         guard scanAvailable, let row = currentRowID else { report(action, ignored: true, reason: TemporaryCopy.unavailable); return }
-        if rejectLockout(action) { return }
+        if rejectQuestion(action) || rejectLockout(action) { return }
         send(.save(row: row))
     }
     public func retake(_ place: Int) {
@@ -293,11 +324,13 @@ extension CaptureEngine: CaptureEngineCalling {}
     public func resume() { send(.resume) }
     public func skip() { if let row = currentRowID { send(.skip(row: row)) } }
     public func flag() { send(.flag) }
-    public func chooseReview(_ row: Int64) { send(.chooseReview(row: row)) }
+    public func chooseReview(_ row: Int64) { cancelConfirmation(); send(.chooseReview(row: row)) }
     public func reviewNow() { cancelConfirmation(); send(.reviewNow) }
     public func leaveReview() { send(.leaveReview) }
     public func end() { cancelConfirmation(); send(.end) }
-    public func showInCollection(_ row: Int64) { if rowByID[row] != nil { selection = row } }
+    public func captureFocusChanged(_ focused: Bool) { if focused { shortcutNotice = nil } }
+    public func selectRow(_ row: Int64?) { selection = row.flatMap { rowByID[$0]?.id } }
+    public func showInCollection(_ row: Int64) { if rowByID[row] != nil { selection = row; scrollRevision += 1 } }
     public func offerEnd() {
         guard canEnd else { return }
         confirmationCommand = .end
@@ -322,6 +355,11 @@ extension CaptureEngine: CaptureEngineCalling {}
     public func confirm() {
         guard let command = confirmationCommand else { return }
         cancelConfirmation(); send(command)
+    }
+    /// "Try again" on the offer to leave one swatch: goes back to scanning that swatch.
+    public func tryLeftSwatchAgain() {
+        guard case let .leaveSetAside(row)? = confirmationCommand else { return }
+        if row == currentRowID { cancelConfirmation() } else { chooseReview(row) }
     }
     public func cancelConfirmation() { confirmation = nil; confirmationCommand = nil }
     public var pausedNotice: CaptureNotice? {
@@ -373,6 +411,7 @@ extension CaptureEngine: CaptureEngineCalling {}
         switch event {
         case let .commandAnswered(number, rejection):
             guard let pending = pendingCommands.removeValue(forKey: number) else { break }
+            if rejection == nil { shortcutNotice = nil }
             onAction(CaptureActionResult(action: pending.action, ignored: false,
                 reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection))
         case let .captureStateChanged(value, row, isPaused):
@@ -400,6 +439,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             notice = CaptureNotice(id: "Capture.E20", headline: copy.headline, body: copy.body, actions: [])
             announce(copy.headline)
         case let .sessionSummary(_, count, elapsed, chain):
+            selection = nil; currentRowID = nil; shortcutNotice = nil
             captured = count; elapsedMs = elapsed; chainCaptured = chain; endedEarly = true
             paused = false; resetSamples(); cancelConfirmation()
             if state != .quitting { state = .finished; notice = nil }
@@ -444,11 +484,13 @@ extension CaptureEngine: CaptureEngineCalling {}
             if state != .quitting { invoke { try engine.loadCollection(id: id) } }
         case let .collectionLoaded(value, loaded, resume):
             waitingForAnswer = false
+            let sameCollection = collection?.id == value.id
             collection = value; rows = loaded.map(CaptureRow.init)
             rowByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+            if !sameCollection { selection = nil }
             resumeAvailable = resume; needed = value.samplesPerRow; resetSamples()
             currentRowID = value.rememberedItemId
-            reviewRows = []; recents = []; selection = nil; discardNotice = nil
+            reviewRows = []; recents = []; discardNotice = nil
             captured = Int64(loaded.filter { $0.state == .captured }.count)
             // One made since the file was opened isn't in the list the file gave.
             if !collections.contains(where: { $0.id == value.id }) {
@@ -485,7 +527,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             if reason == .needsReopen { consume(.fatal) }
             else if reason != .preflightBlocked { notice = message("capture.\(reason)", TemporaryCopy.capture(reason)) }
         case .triggerAccepted:
-            discardNotice = nil; notice = nil; pausedDropped = 0
+            discardNotice = nil; notice = nil; pausedDropped = 0; shortcutNotice = nil
             if scanAvailable { state = .capturing(.scanning) }
         case let .triggerRejected(reason), let .commandRejected(reason):
             cues.play(.pressRejected); announce(TemporaryCopy.rejected(reason))
@@ -516,6 +558,7 @@ extension CaptureEngine: CaptureEngineCalling {}
         case .savingRow:
             if scanAvailable { state = .capturing(.saving) }
         case let .rowSaved(id, color, spread, next):
+            savedRevision += 1; shortcutNotice = nil
             lockoutUntil = now() + Self.lockoutWindow
             let row = rowByID[id]
             let wasCaptured = row?.state == .captured
@@ -557,6 +600,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             if state != .quitting { state = .halted }
             cues.play(.stopped); announce(text, interrupting: true)
         case let .captureComplete(_, count, elapsed, chain):
+            selection = nil; currentRowID = nil; shortcutNotice = nil
             captured = count; elapsedMs = elapsed; chainCaptured = chain; endedEarly = false
             paused = false; cancelConfirmation()
             if state != .quitting { state = .finished; notice = nil }

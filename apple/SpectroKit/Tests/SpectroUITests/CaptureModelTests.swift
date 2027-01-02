@@ -1055,6 +1055,44 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         #expect(h.model.confirmation == nil)
     }
 }
+@Suite @MainActor struct CaptureQuestionTests {
+    @Test(arguments: ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period"])
+    func nothingHappensBehindAQuestion(_ key: String) throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.offerEnd()
+        let calls = h.engine.calls.count
+        h.model.performShortcut(key, captureFocused: true)
+        #expect(h.engine.calls.count == calls)
+        #expect(h.feedback.cues == [.pressRejected])
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.answerFirst)
+        #expect(h.model.confirmation != nil)
+    }
+    @Test func returnOutsideASessionIsAnOrdinaryKey() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.ready(count: 2)
+        var reported = 0; h.model.onAction = { _ in reported += 1 }
+        h.model.performShortcut("Return", captureFocused: false)
+        #expect(h.model.shortcutNotice == nil && reported == 0)
+    }
+    @Test func tryAgainGoesBackToThatSwatch() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 2, code: "SYN-2", name: nil, settled: false, latestCause: .flaggedDamaged, attempts: 1, samplesKept: 1)]))
+        h.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        h.model.offerLeaveSetAside(2)
+        #expect(h.model.confirmation != nil)
+        let calls = h.engine.calls.count
+        h.model.tryLeftSwatchAgain()
+        #expect(h.model.confirmation == nil && h.engine.calls.count == calls + 1)
+    }
+    @Test func doneReadsTheCollectionAgainAndKeepsTheSelection() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.sessionSummary(collection: 1, captured: 1, elapsedMs: 1000, chainCaptured: 1))
+        h.model.showInCollection(1)
+        let calls = h.engine.calls.count
+        h.model.closeFinished()
+        #expect(h.engine.calls.count == calls + 1 && h.model.state == .ready)
+        #expect(h.model.selection == 1)
+    }
+}
 @Suite @MainActor struct CaptureCopyTests {
     @Test func reviewEndOfferNamesTheNextPendingSwatch() throws {
         let h = try Harness(); defer { h.cleanup() }; h.start()

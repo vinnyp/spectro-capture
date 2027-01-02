@@ -9,12 +9,14 @@ import SystemSeamsTesting
 @MainActor final class ViewEngine: CaptureEngineCalling {
     var presses = 0
     var calls: [String] = []
+    var commands: [CaptureCommand] = []
     func createFile(path: String, lock: String) throws { calls.append("create:\(path)") }
     func openFile(path: String, lock: String) throws { calls.append("open:\(path)") }
     func connect(device: String, initiator: Initiator) throws { calls.append("connect:\(device)") }
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
     func command(number: UInt64, command: CaptureCommand) throws {
+        commands.append(command)
         switch command {
         case let .save(row): calls.append("save:\(row)")
         case let .retake(row, index): calls.append("retake:\(row):\(index)")
@@ -33,6 +35,8 @@ import SystemSeamsTesting
 @MainActor final class ViewFixture {
     let time = ViewTime()
     let engine = ViewEngine()
+    let cues = RecordingCuePlayer()
+    let announcements = RecordingAnnouncer()
     let model: CaptureModel
     let suite = "CaptureViewTests.\(UUID())"
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("capture-view-\(UUID())")
@@ -40,7 +44,7 @@ import SystemSeamsTesting
         try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         model = CaptureModel(engine: engine,
             facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
-            cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(),
+            cues: cues, announcements: announcements,
             home: root, support: root, defaults: UserDefaults(suiteName: suite)!, now: { [time] in time.now })
     }
     func ready(count: Int = 12, resume: Bool = false) {
@@ -69,7 +73,7 @@ import SystemSeamsTesting
 @MainActor final class ViewWindow {
     let window: NSWindow
     let host: NSHostingView<AnyView>
-    init<V: View>(_ view: V, width: CGFloat = 1100, height: CGFloat = 760) {
+    init<V: View>(_ view: V, width: CGFloat = 1100, height: CGFloat = 760, keyWindow: Bool = false) {
         _ = NSApplication.shared
         // SwiftUI builds its in-process AX tree only after an accessibility client opts in.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
@@ -78,26 +82,26 @@ import SystemSeamsTesting
         window.isReleasedWhenClosed = false
         host = NSHostingView(rootView: AnyView(view))
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
+        if keyWindow { window.makeKeyAndOrderFront(nil) } else { window.orderFront(nil) }
         settle()
     }
     func settle() {
-        for _ in 0..<5 {
+        for _ in 0..<2 {
             host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
     }
     func settleAsync() async {
         settle()
+        // Give engine events a turn without nesting the main run loop.
         try? await Task.sleep(for: .milliseconds(20))
         settle()
     }
     func close() { window.close() }
-    func key(_ characters: String = "\r", code: UInt16 = 36, repeatEvent: Bool = false) async throws {
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+    func key(_ characters: String = "\r", code: UInt16 = 36, repeatEvent: Bool = false, modifiers: NSEvent.ModifierFlags = []) async throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: repeatEvent, keyCode: code))
-        window.sendEvent(event); await settleAsync()
+        NSApplication.shared.sendEvent(event); await settleAsync()
     }
     func press(_ id: String) throws {
         let control = try #require(find(id))
@@ -128,28 +132,8 @@ import SystemSeamsTesting
     }
 }
 
-@Suite(.serialized) @MainActor struct CaptureViewTests {
-    @Test func returnIsScopedAndNeverRepeats() async throws {
-        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
-        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
-        await host.settleAsync()
-        fixture.capturing(); await host.settleAsync()
-        #expect(fixture.model.shortcuts == ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period", "Shift-Command-E"].map { CaptureShortcut(key: $0, requiresCaptureFocus: true) })
-        try await host.key(); #expect(fixture.engine.presses == 1)
-        try await host.key(repeatEvent: true); #expect(fixture.engine.presses == 1)
-        try await host.key(); #expect(fixture.engine.presses == 2)
-        let table = try #require(host.views(NSTableView.self).first)
-        host.window.makeFirstResponder(table); await host.settleAsync()
-        try await host.key(); #expect(fixture.engine.presses == 2)
-        // A native list's outline/table responder owns sidebar keyboard events.
-        let tables = host.views(NSTableView.self)
-        let sidebar = try #require(tables.first { $0 !== table } ?? host.views(NSOutlineView.self).first)
-        host.window.makeFirstResponder(sidebar); await host.settleAsync()
-        try await host.key(); #expect(fixture.engine.presses == 2)
-        try host.press("scan"); await host.settleAsync()
-        #expect(fixture.engine.presses == 3)
-        try await host.key(); #expect(fixture.engine.presses == 4)
-    }
+@MainActor struct CaptureViewTests {
+
 
     @Test func chipsAndMarksAreHonest() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
@@ -225,7 +209,7 @@ import SystemSeamsTesting
 }
 #endif
 
-extension CaptureViewTests {
+@MainActor struct CaptureTableRenderingTests {
     @Test func tableBuildsOnlyVisibleRowsAndKeepsSavedRowIdentity() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(count: 5000)
         var built = Set<Int64>()
@@ -247,7 +231,7 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
+@MainActor struct CaptureFollowingViewTests {
     @Test func advancingKeepsCurrentRowVisible() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(count: 5000)
         let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
@@ -261,7 +245,7 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
+@MainActor struct CaptureFilePickerViewTests {
     @Test func folderAndFileChoicesUseTheOwningWindow() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }
         var requests: [(NSWindow, Bool)] = []
@@ -282,7 +266,7 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
+@MainActor struct CaptureOfferViewTests {
     @Test func aRefusalWhileReadyStillLeavesAWayToStart() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
         let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
@@ -339,7 +323,7 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
+@MainActor struct CaptureNoticeRenderingTests {
     @Test func capturedAndPendingCellsExposeTheirOwnContent() async throws {
         let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
         let host = ViewWindow(CaptureRootView(model: fixture.model, displayGamut: { nil })); defer { host.close() }
@@ -384,20 +368,7 @@ extension CaptureViewTests {
         }
     }
 
-    @Test func bareSpaceAndLettersNeverScanInAnyFocusArea() async throws {
-        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
-        let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
-        fixture.capturing(); await host.settleAsync()
-        let tables = host.views(NSTableView.self)
-        #expect(tables.count == 2, "The swatch table and collection sidebar must both receive keys")
-        for focus in [nil] + tables.map(Optional.some) {
-            if let focus { host.window.makeFirstResponder(focus); await host.settleAsync() }
-            for (text, code): (String, UInt16) in [(" ", 49), ("s", 1), ("a", 0)] {
-                try await host.key(text, code: code)
-                #expect(fixture.engine.presses == 0)
-            }
-        }
-    }
+
 
     @Test func haltAndFatalNoticesKeepTheirTextAndRemoveScan() async throws {
         let causes: [HaltCause] = [.disconnected, .save, .fileMoved, .fileChanged, .invalidMeasurement,
@@ -408,10 +379,11 @@ extension CaptureViewTests {
             }
         }
         let sequences: [[EngineEvent]] = causes.map { [.halted(cause: $0)] } + saves + [[.fatal]]
+        let host = ViewWindow(EmptyView()); defer { host.close() }
         for events in sequences {
             let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(); fixture.capturing()
-            let host = ViewWindow(CaptureRootView(model: fixture.model)); defer { host.close() }
             for event in events { fixture.model.consume(event) }
+            host.host.rootView = AnyView(CaptureRootView(model: fixture.model).id(UUID()))
             await host.settleAsync()
             try expectNotice(fixture.model, in: host)
             #expect(host.find("scan") == nil)
@@ -450,7 +422,7 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
+@MainActor struct CaptureActionViewTests {
     @Test func startResumeAndCheckAgainButtonsCallTheEngine() async throws {
         for resume in [false, true] {
             let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready(resume: resume)
@@ -511,49 +483,8 @@ extension CaptureViewTests {
     }
 }
 
-extension CaptureViewTests {
-    @Test func sampleStripRetakeAndReturnSaveInBothThemes() async throws {
-        for theme in [ColorScheme.light, .dark] {
-            let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
-            let host = ViewWindow(CaptureRootView(model: fixture.model).environment(\.colorScheme, theme))
-            defer { host.close() }
-            await host.settleAsync(); fixture.capturing(); await host.settleAsync()
-            for n in 1...3 {
-                #expect(host.find("sample.\(n)") != nil)
-                #expect(host.find("retake.\(n)") == nil)
-            }
-            for n: UInt8 in 1...3 {
-                fixture.model.consume(.sampleAccepted(row: 2, index: n, color: ViewFixture.color, accepted: n, needed: 3))
-            }
-            await host.settleAsync()
-            let save = try #require(host.find("save"))
-            #expect(host.text(save, "accessibilityLabel") == "Save and continue")
-            #expect(host.find("scan") == nil)
-            for n in 1...3 { #expect(host.find("retake.\(n)") != nil) }
-            try host.press("retake.2"); await host.settleAsync()
-            #expect(fixture.engine.calls.last == "retake:2:2")
-            fixture.model.consume(.sampleRetaken(row: 2, index: 2, accepted: 2, needed: 3))
-            await host.settleAsync()
-            #expect(host.find("retake.2") == nil)
-            #expect(host.find("retake.1") != nil && host.find("retake.3") != nil)
-            #expect(host.text(try #require(host.find("counter")), "accessibilityLabel") == "sample 2 of 3")
-            try await host.key(); #expect(fixture.engine.presses == 1)
-            fixture.model.consume(.triggerAccepted(connection: 1, operation: 1)); await host.settleAsync()
-            #expect(try #require(host.find("retake.1")).value(forKey: "accessibilityEnabled") as? Bool == false)
-            fixture.model.consume(.sampleAccepted(row: 2, index: 2, color: ViewFixture.color, accepted: 3, needed: 3))
-            await host.settleAsync()
-            #expect(host.text(try #require(host.find("counter")), "accessibilityValue") == "All samples taken")
-            fixture.time.now += .milliseconds(500)
-            try await host.key(); #expect(fixture.engine.calls.last == "save:2")
-            try host.press("save"); #expect(fixture.engine.calls.filter { $0 == "save:2" }.count == 2)
-            fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()
-            #expect(try #require(host.find("retake.2")).value(forKey: "accessibilityEnabled") as? Bool == false)
-        }
-    }
-}
-
 #if DEBUG
-extension CaptureViewTests {
+@MainActor struct CaptureMinimumWindowTests {
     @Test func fiveSamplesFitMinimumWindowInBothThemes() async throws {
         for (name, theme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
             let model = CapturePreviewScenario.reviewFive.model()
@@ -595,7 +526,7 @@ extension CaptureViewTests {
 }
 #endif
 
-extension CaptureViewTests {
+@MainActor struct CaptureSampleViewTests {
     @Test func emptySamplePlacesHaveNoExtraMarksAndOneSampleLabel() async throws {
         let host = ViewWindow(SampleStrip(samples: [nil, ViewFixture.color, nil], simulated: true,
             display: nil, disabled: false, retake: { _ in }))
@@ -624,5 +555,81 @@ extension CaptureViewTests {
         try host.press("save")
         #expect(fixture.engine.presses == 1)
         #expect(fixture.engine.calls.allSatisfy { !$0.hasPrefix("save:") })
+    }
+}
+
+@Suite(.serialized) @MainActor struct CaptureKeyboardViewTests {
+    @Test func returnIsScopedAndNeverRepeats() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        let host = ViewWindow(CaptureRootView(model: fixture.model), keyWindow: true); defer { host.close() }
+        await host.settleAsync()
+        fixture.capturing(); await host.settleAsync()
+        #expect(fixture.model.shortcuts == ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period", "Shift-Command-E"].map { CaptureShortcut(key: $0, requiresCaptureFocus: true) })
+        try await host.key(); #expect(fixture.engine.presses == 1)
+        try await host.key(repeatEvent: true); #expect(fixture.engine.presses == 1)
+        try await host.key(); #expect(fixture.engine.presses == 2)
+        let table = try #require(host.views(NSTableView.self).first)
+        host.window.makeFirstResponder(table); await host.settleAsync()
+        try await host.key(); #expect(fixture.engine.presses == 2)
+        // A native list's outline/table responder owns sidebar keyboard events.
+        let tables = host.views(NSTableView.self)
+        let sidebar = try #require(tables.first { $0 !== table } ?? host.views(NSOutlineView.self).first)
+        host.window.makeFirstResponder(sidebar); await host.settleAsync()
+        try await host.key(); #expect(fixture.engine.presses == 2)
+        try host.press("scan"); await host.settleAsync()
+        #expect(fixture.engine.presses == 3)
+        try await host.key(); #expect(fixture.engine.presses == 4)
+    }
+    @Test func bareSpaceAndLettersNeverScanInAnyFocusArea() async throws {
+        let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+        let host = ViewWindow(CaptureRootView(model: fixture.model), keyWindow: true); defer { host.close() }
+        fixture.capturing(); await host.settleAsync()
+        let tables = host.views(NSTableView.self)
+        #expect(tables.count == 2, "The swatch table and collection sidebar must both receive keys")
+        for focus in [nil] + tables.map(Optional.some) {
+            if let focus { host.window.makeFirstResponder(focus); await host.settleAsync() }
+            for (text, code): (String, UInt16) in [(" ", 49), ("s", 1), ("a", 0)] {
+                try await host.key(text, code: code)
+                #expect(fixture.engine.presses == 0)
+            }
+        }
+    }
+    @Test func sampleStripRetakeAndReturnSaveInBothThemes() async throws {
+        for theme in [ColorScheme.light, .dark] {
+            let fixture = ViewFixture(); defer { fixture.cleanup() }; fixture.ready()
+            let host = ViewWindow(CaptureRootView(model: fixture.model).environment(\.colorScheme, theme), keyWindow: true)
+            defer { host.close() }
+            await host.settleAsync(); fixture.capturing(); await host.settleAsync()
+            for n in 1...3 {
+                #expect(host.find("sample.\(n)") != nil)
+                #expect(host.find("retake.\(n)") == nil)
+            }
+            for n: UInt8 in 1...3 {
+                fixture.model.consume(.sampleAccepted(row: 2, index: n, color: ViewFixture.color, accepted: n, needed: 3))
+            }
+            await host.settleAsync()
+            let save = try #require(host.find("save"))
+            #expect(host.text(save, "accessibilityLabel") == "Save and continue")
+            #expect(host.find("scan") == nil)
+            for n in 1...3 { #expect(host.find("retake.\(n)") != nil) }
+            try host.press("retake.2"); await host.settleAsync()
+            #expect(fixture.engine.calls.last == "retake:2:2")
+            fixture.model.consume(.sampleRetaken(row: 2, index: 2, accepted: 2, needed: 3))
+            await host.settleAsync()
+            #expect(host.find("retake.2") == nil)
+            #expect(host.find("retake.1") != nil && host.find("retake.3") != nil)
+            #expect(host.text(try #require(host.find("counter")), "accessibilityLabel") == "sample 2 of 3")
+            try await host.key(); #expect(fixture.engine.presses == 1)
+            fixture.model.consume(.triggerAccepted(connection: 1, operation: 1)); await host.settleAsync()
+            #expect(try #require(host.find("retake.1")).value(forKey: "accessibilityEnabled") as? Bool == false)
+            fixture.model.consume(.sampleAccepted(row: 2, index: 2, color: ViewFixture.color, accepted: 3, needed: 3))
+            await host.settleAsync()
+            #expect(host.text(try #require(host.find("counter")), "accessibilityValue") == "All samples taken")
+            fixture.time.now += .milliseconds(500)
+            try await host.key(); #expect(fixture.engine.calls.last == "save:2")
+            try host.press("save"); #expect(fixture.engine.calls.filter { $0 == "save:2" }.count == 2)
+            fixture.model.consume(.savingRow(row: 2)); await host.settleAsync()
+            #expect(try #require(host.find("retake.2")).value(forKey: "accessibilityEnabled") as? Bool == false)
+        }
     }
 }
