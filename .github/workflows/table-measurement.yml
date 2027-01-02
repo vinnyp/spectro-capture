@@ -72,7 +72,9 @@ jobs:
                        and not (figures.get(name, {}).get('status') == 'timedOut' and figures[name].get('met') is False)]
           timed_out = any(figure.get('status') == 'timedOut' for figure in figures.values())
           assert result['expectedInputs'] and not unsettled, f'no verdict for {unsettled}'
-          assert result.get('resetFailed') is False, 'the run did not finish'
+          assert result.get('resetFailed') is False, 'a reset failed'
+          assert 'measurementError' not in result and 'elapsedSeconds' in result, 'the run did not finish'
+          assert sys.argv[1] in ('0', '1'), f'the harness exited {sys.argv[1]}'
           assert sys.argv[1] == '0' or timed_out, f'the harness exited {sys.argv[1]} without a timeout'
           PY
       - name: Prove deliberately slow rendering reports misses
