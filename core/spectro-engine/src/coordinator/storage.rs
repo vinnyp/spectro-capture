@@ -551,6 +551,11 @@ impl Loop {
                             }
                         }
                         let current = match action {
+                            CaptureWrite::Choose(None) => None,
+                            CaptureWrite::SetAside(..) if capture.place == Place::Review => None,
+                            CaptureWrite::FlagSaved(_) if capture.place == Place::Review => {
+                                capture.current
+                            }
                             CaptureWrite::Leave(row) if capture.current == Some(row) => None,
                             CaptureWrite::LeaveAll if !preserve => None,
                             _ => progress.remembered_item_id,
@@ -572,6 +577,7 @@ impl Loop {
                                 self.clock.now(),
                             );
                         }
+                        capture.collection.remembered_item_id = progress.remembered_item_id;
                         if let Some(summary) = progress.summary {
                             self.cancel_scan();
                             if let Some((row, count)) = discarded {
@@ -597,7 +603,16 @@ impl Loop {
                             | crate::store_worker::CaptureWrite::Leave(row) => row,
                             _ => capture.current.unwrap_or(0),
                         };
-                        capture.discard();
+                        if matches!(
+                            action,
+                            crate::store_worker::CaptureWrite::Leave(_)
+                                | crate::store_worker::CaptureWrite::LeaveAll
+                        ) {
+                            self.cancel_scan();
+                            self.discard_samples(DiscardReason::Halted);
+                        } else {
+                            capture.discard();
+                        }
                         self.emit(EngineEvent::SaveRefused {
                             row,
                             cause,
@@ -669,7 +684,7 @@ impl Loop {
         } else if self
             .capture
             .as_ref()
-            .is_some_and(|c| c.accepted() == c.needed())
+            .is_some_and(|c| !c.paused && !matches!(c.state, State::Halted | State::Complete))
         {
             Some(InteractionReason::SetWaiting)
         } else {
@@ -798,7 +813,17 @@ impl Loop {
         }
     }
     pub(super) fn sleep(&mut self) {
-        if self.saving.is_some() {
+        if self
+            .saving
+            .and_then(|ticket| self.jobs.get(&ticket))
+            .is_some_and(|pending| {
+                matches!(
+                    pending,
+                    Pending::Save { .. }
+                        | Pending::QueueWrite(crate::store_worker::CaptureWrite::SetAside(..))
+                )
+            })
+        {
             return;
         }
         self.cancel_scan();

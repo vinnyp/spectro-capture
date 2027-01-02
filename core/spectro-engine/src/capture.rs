@@ -89,6 +89,19 @@ impl Capture {
                 c::QueueTarget::SetAside => (None, Place::Review),
                 _ => return Err(CaptureError::NoPendingRow),
             };
+        let (current, place) = if place == Place::Review && collection.remembered_in_review {
+            (
+                collection.remembered_item_id.filter(|id| {
+                    collection
+                        .items
+                        .iter()
+                        .any(|i| i.id == *id && i.state == c::ItemState::SetAside)
+                }),
+                Place::Review,
+            )
+        } else {
+            (current, place)
+        };
         let elapsed = u64::try_from(session.elapsed_ms).unwrap_or(0);
         Ok(Self {
             collection,
@@ -101,7 +114,7 @@ impl Capture {
             samples: vec![None; usize::from(session.samples_per_row)],
             session,
             elapsed: Duration::from_millis(elapsed),
-            since: Some(now),
+            since: current.is_some().then_some(now),
         })
     }
     pub fn elapsed_ms(&self, now: Duration) -> i64 {
@@ -378,7 +391,7 @@ impl Capture {
     }
     pub fn resume(&mut self, now: Duration) {
         self.paused = false;
-        self.since = Some(now);
+        self.since = self.current.is_some().then_some(now);
     }
     fn stop_clock(&mut self, now: Duration) {
         if let Some(since) = self.since.take() {
@@ -405,11 +418,12 @@ impl Capture {
         } else {
             c::next_pending(&self.collection.items, Some(row))
         };
-        if next != remembered {
+        if self.place == Place::Queue && next != remembered {
             return Err(CaptureError::QueueChanged);
         }
         self.last_move = QueueMove::Saved(row);
-        self.progress(remembered, complete, now);
+        self.progress(next, complete, now);
+        self.collection.remembered_item_id = remembered;
         Ok(next)
     }
     pub fn progress(&mut self, current: Option<i64>, complete: bool, now: Duration) {
@@ -422,6 +436,9 @@ impl Capture {
         } else {
             if current.is_none() {
                 self.place = Place::Review;
+                self.stop_clock(now);
+            } else if !self.paused && self.state != State::Halted && self.since.is_none() {
+                self.since = Some(now);
             }
             if self.state != State::Halted {
                 self.state = State::Waiting;

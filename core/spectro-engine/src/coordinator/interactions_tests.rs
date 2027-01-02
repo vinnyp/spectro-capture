@@ -115,6 +115,14 @@ fn scan_complete_set_and_save_refuse_recording_without_halting_capture() {
         halted: false,
     });
     l.capture = Some(Capture::new(collection, session, clock.now()).unwrap());
+    l.record_interactions(10, vec![entry()]);
+    assert_eq!(
+        next(&out),
+        EngineEvent::InteractionsAnswered {
+            number: 10,
+            refusal: Some(InteractionReason::SetWaiting)
+        }
+    );
     l.scan = Some(OperationId(1));
     l.record_interactions(1, vec![entry()]);
     assert_eq!(

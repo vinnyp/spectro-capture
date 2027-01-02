@@ -59,6 +59,7 @@ impl Reader {
             "comparison_data" => "SELECT 1 FROM comparison_data WHERE id=?1",
             "collection" => "SELECT 1 FROM collection WHERE id=?1",
             "session" => "SELECT 1 FROM session WHERE id=?1",
+            "seam_interaction" => "SELECT 1 FROM seam_interaction WHERE id=?1",
             "reading" => "SELECT 1 FROM reading WHERE id=?1",
             _ => return Err(Error::InvalidSet("unknown commit target")),
         };

@@ -139,7 +139,28 @@ impl Harness {
 #[test]
 fn a_set_aside_only_collection_starts_a_review() {
     let h = Harness::new(false);
-    h.start();
+    h.engine.start_capture(1, ShellFacts::default()).unwrap();
+    let mut started = false;
+    let mut state = false;
+    let mut list = false;
+    while !state || !list {
+        match h.events.recv_timeout(GUARD).unwrap() {
+            EngineEvent::CaptureStarted { .. } => started = true,
+            EngineEvent::CaptureStateChanged {
+                place: Place::Review,
+                current_row: None,
+                paused: false,
+            } => {
+                assert!(started);
+                state = true;
+            }
+            EngineEvent::ReviewListChanged { rows } if !rows.is_empty() => {
+                assert!(started);
+                list = true;
+            }
+            _ => {}
+        }
+    }
 }
 #[test]
 fn saving_the_last_pending_row_does_not_complete_with_an_undecided_row() {
@@ -1253,4 +1274,344 @@ fn a_paused_session_can_go_straight_to_the_review_and_scan_there() {
         h.sql("SELECT elapsed_ms<600000 FROM session ORDER BY id DESC LIMIT 1"),
         "1"
     );
+}
+
+#[test]
+fn review_list_time_is_never_stored_as_capture_time() {
+    for entry in ["opening", "exhausted", "now", "paused"] {
+        let h = Harness::new(entry != "opening");
+        h.start();
+        match entry {
+            "exhausted" => {
+                h.save(2);
+                h.barrier();
+            }
+            "now" | "paused" => {
+                h.act(CaptureCommand::ReviewNow);
+                h.barrier();
+            }
+            _ => {}
+        }
+        if entry == "paused" {
+            h.act(CaptureCommand::Pause);
+            h.clock.manual.advance(Duration::from_secs(30));
+            h.act(CaptureCommand::Resume);
+        }
+        h.clock.manual.advance(Duration::from_secs(60));
+        h.choose(1);
+        h.save(1);
+        h.barrier();
+        let expected = if entry == "exhausted" { "9000" } else { "4500" };
+        assert_eq!(
+            h.sql("SELECT elapsed_ms FROM session ORDER BY id DESC LIMIT 1"),
+            expected,
+            "{entry}"
+        );
+        if entry != "opening" && entry != "exhausted" {
+            h.clock.manual.advance(Duration::from_secs(60));
+            h.act(CaptureCommand::End);
+            h.barrier();
+            assert_eq!(
+                h.sql("SELECT elapsed_ms FROM session ORDER BY id DESC LIMIT 1"),
+                expected,
+                "{entry} after save"
+            );
+        }
+    }
+}
+
+#[test]
+fn unselected_review_preserves_the_queue_row_across_every_exit() {
+    for exit in ["leave", "quit", "crash"] {
+        let h = Harness::setup(5, false);
+        h.start();
+        h.act(CaptureCommand::Skip { row: 1 });
+        h.barrier();
+        h.sample(2);
+        h.act(CaptureCommand::Skip { row: 2 });
+        h.barrier();
+        h.save(3);
+        h.barrier();
+        h.act(CaptureCommand::ReviewNow);
+        assert!(h.barrier().contains(&EngineEvent::CaptureStateChanged {
+            place: Place::Review,
+            current_row: None,
+            paused: false
+        }));
+        assert_eq!(h.sql("SELECT remembered_item_id FROM collection"), "4");
+        match exit {
+            "leave" => {
+                h.act(CaptureCommand::LeaveReview);
+                h.barrier();
+            }
+            "quit" => {
+                h.engine.prepare_to_quit().unwrap();
+                assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+            }
+            _ => {
+                h.engine.shutdown().unwrap();
+                assert_eq!(h.next(), EngineEvent::Shutdown);
+            }
+        }
+        if exit == "leave" {
+            h.engine.prepare_to_quit().unwrap();
+            assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+        }
+        let path = h._dir.path().join("review.sqlite");
+        let writer = spectro_store::Writer::open(&path, &h._dir.path().join("owner")).unwrap();
+        let collection = writer.reader().unwrap().collection(1).unwrap();
+        assert_eq!(
+            spectro_catalog::opening_target(&collection.items, collection.remembered_item_id),
+            spectro_catalog::QueueTarget::Row(4)
+        );
+    }
+}
+
+#[test]
+fn review_selection_resumes_until_decided_or_review_ends() {
+    for exit in ["crash", "leave", "settle", "save", "skip"] {
+        let h = Harness::setup(2, false);
+        h.start();
+        h.act(CaptureCommand::Flag);
+        h.barrier();
+        h.sample(2);
+        h.act(CaptureCommand::Flag);
+        h.barrier();
+        h.choose(1);
+        match exit {
+            "leave" => {
+                h.act(CaptureCommand::LeaveReview);
+                h.barrier();
+            }
+            "settle" => {
+                h.act(CaptureCommand::LeaveSetAside { row: 1 });
+                h.barrier();
+            }
+            "save" => {
+                h.save(1);
+                h.barrier();
+            }
+            "skip" => {
+                h.act(CaptureCommand::Skip { row: 1 });
+                h.barrier();
+            }
+            _ => {}
+        }
+        assert_eq!(
+            h.sql("SELECT remembered_item_id FROM collection"),
+            "1",
+            "{exit}"
+        );
+        assert_eq!(
+            h.sql("SELECT remembered_in_review FROM collection"),
+            if exit == "crash" { "1" } else { "0" },
+            "{exit}"
+        );
+        if exit == "crash" {
+            h.engine.shutdown().unwrap();
+            assert_eq!(h.next(), EngineEvent::Shutdown);
+            let mut writer = spectro_store::Writer::open(
+                &h._dir.path().join("review.sqlite"),
+                &h._dir.path().join("owner"),
+            )
+            .unwrap();
+            let reader = writer.reader().unwrap();
+            let collection = reader.collection(1).unwrap();
+            let session = writer
+                .start_session(
+                    1,
+                    &spectro_store::device_snapshot(&spectro_device_sim::demo_state().identity),
+                    "1970-01-01T00:00:00.000Z",
+                )
+                .unwrap();
+            let capture =
+                spectro_engine::capture::Capture::new(collection, session, Duration::ZERO).unwrap();
+            assert_eq!((capture.place, capture.current), (Place::Review, Some(1)));
+        }
+    }
+}
+
+#[test]
+fn flag_after_choosing_another_review_row_still_targets_the_last_saved_row() {
+    let h = Harness::setup(3, false);
+    h.start();
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.sample(2);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.save(3);
+    h.barrier();
+    h.choose(1);
+    h.save(1);
+    h.barrier();
+    h.choose(2);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    assert_eq!(
+        h.sql("SELECT state||':'||settled FROM item WHERE id=1"),
+        "set_aside:0"
+    );
+    assert_eq!(
+        h.sql("SELECT state||':'||settled FROM item WHERE id=2"),
+        "set_aside:0"
+    );
+    assert_eq!(h.sql("SELECT count(*) FROM attempt WHERE item_id=2"), "1");
+}
+
+#[test]
+fn flagged_capture_is_absent_from_both_summary_counts() {
+    let h = Harness::setup(2, false);
+    h.start();
+    h.save(1);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.act(CaptureCommand::End);
+    let events = h.barrier();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::SessionSummary {
+            captured: 0,
+            chain_captured: 0,
+            ..
+        }
+    )));
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn a_failed_leave_discards_the_current_rows_samples_and_cancels_its_scan() {
+    for all in [false, true] {
+        let h = Harness::setup(3, false);
+        h.start();
+        h.act(CaptureCommand::Flag);
+        h.barrier();
+        h.sample(2);
+        h.act(CaptureCommand::Flag);
+        h.barrier();
+        h.act(CaptureCommand::ReviewNow);
+        h.barrier();
+        h.act(CaptureCommand::LeaveSetAside { row: 1 });
+        h.barrier();
+        h.choose(1);
+        h.sample(1);
+        h.act(CaptureCommand::Trigger { row: 1 });
+        h.wait(spectro_device_sim::DEMO_SCAN_CYCLE);
+        h.engine
+            .fail_next_save(spectro_store::Error::VolumeFull)
+            .unwrap();
+        let hold = Hold::install(&h);
+        h.act(if all {
+            CaptureCommand::LeaveAllSetAside
+        } else {
+            CaptureCommand::LeaveSetAside { row: 2 }
+        });
+        drop(hold);
+        let mut events = vec![];
+        loop {
+            let event = h.events.recv_timeout(GUARD).unwrap();
+            let done = matches!(event, EngineEvent::Halted { .. });
+            events.push(event);
+            if done {
+                break;
+            }
+        }
+        assert!(
+            events.contains(&EngineEvent::SamplesDiscarded {
+                row: 1,
+                count: 1,
+                reason: DiscardReason::Halted
+            }),
+            "{events:?}"
+        );
+        h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
+        assert!(
+            !h.barrier()
+                .iter()
+                .any(|e| matches!(e, EngineEvent::SampleAccepted { .. }))
+        );
+    }
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn sleep_during_another_rows_leave_discards_the_current_set() {
+    let h = Harness::setup(3, false);
+    h.start();
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.sample(2);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.act(CaptureCommand::ReviewNow);
+    h.barrier();
+    h.choose(1);
+    h.sample(1);
+    let hold = Hold::install(&h);
+    h.act(CaptureCommand::LeaveSetAside { row: 2 });
+    h.engine.system_will_sleep().unwrap();
+    assert_eq!(
+        h.next(),
+        EngineEvent::SamplesDiscarded {
+            row: 1,
+            count: 1,
+            reason: DiscardReason::Sleep
+        }
+    );
+    drop(hold);
+    h.barrier();
+    h.sample(1);
+    h.sample(1);
+    h.sample(1);
+}
+
+#[test]
+fn flag_in_an_unselected_review_never_exposes_the_remembered_queue_row() {
+    let h = Harness::setup(3, false);
+    h.start();
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.save(2);
+    h.barrier();
+    h.act(CaptureCommand::ReviewNow);
+    h.barrier();
+    h.act(CaptureCommand::Flag);
+    let events = h.barrier();
+    assert!(events.contains(&EngineEvent::CaptureStateChanged {
+        place: Place::Review,
+        current_row: None,
+        paused: false
+    }));
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            EngineEvent::CaptureStateChanged {
+                current_row: Some(_),
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_eq!(h.sql("SELECT remembered_item_id FROM collection"), "3");
+}
+
+#[test]
+fn deciding_another_review_row_keeps_the_row_last_selected_even_after_its_save() {
+    let h = Harness::setup(3, false);
+    h.start();
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.sample(2);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.sample(3);
+    h.act(CaptureCommand::Flag);
+    h.barrier();
+    h.choose(1);
+    h.save(1);
+    h.barrier();
+    h.act(CaptureCommand::LeaveSetAside { row: 2 });
+    h.barrier();
+    assert_eq!(h.sql("SELECT remembered_item_id FROM collection"), "1");
+    assert_eq!(h.sql("SELECT remembered_in_review FROM collection"), "0");
 }

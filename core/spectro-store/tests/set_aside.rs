@@ -143,9 +143,10 @@ fn review_save_returns_to_unselected_list_and_last_decision_completes() {
     let saved = w.save_set(&reading(items[0], s), 3).unwrap();
     let result = saved.progress;
     assert_eq!(result.status, SessionStatus::Active);
-    assert_eq!(result.remembered_item_id, None);
+    // The place in the queue stays; only the review mark goes once the swatch is captured.
+    assert_eq!(result.remembered_item_id, Some(items[0]));
     let collection = w.reader().unwrap().collection(c).unwrap();
-    assert!(collection.remembered_in_review);
+    assert!(!collection.remembered_in_review);
     assert_eq!(
         opening_target(&collection.items, collection.remembered_item_id),
         QueueTarget::SetAside
@@ -173,8 +174,9 @@ fn last_pending_save_does_not_complete_while_set_aside_is_undecided() {
     let result = w.save_set(&reading(items[1], s), 2).unwrap().progress;
     assert_eq!(result.status, SessionStatus::Active);
     assert_eq!(result.remembered_item_id, None);
+    // Nothing was selected in the review, so nothing is marked.
     assert!(
-        w.reader()
+        !w.reader()
             .unwrap()
             .collection(c)
             .unwrap()
@@ -652,7 +654,7 @@ fn only_set_aside_rows_reopen_into_review_and_last_review_save_completes() {
     assert!(c1.remembered_in_review);
     w.choose_review(resumed.id, None, 1, T).unwrap();
     let c1 = w.reader().unwrap().collection(c).unwrap();
-    assert_eq!(c1.remembered_item_id, None);
+    assert_eq!(c1.remembered_item_id, Some(items[0]));
     assert!(c1.remembered_in_review);
     w.leave_set_aside(resumed.id, items[1], 2, T).unwrap();
     w.choose_review(resumed.id, Some(items[0]), 3, T).unwrap();
@@ -713,7 +715,9 @@ fn commit_reconciliation_does_not_mistake_existing_rows_for_a_saved_write() {
         ] {
             let (dir, mut w, _c, items, s) = setup();
             prepare(action, &mut w, &items, s);
-            let elapsed = w.reader().unwrap().session(s).unwrap().elapsed_ms;
+            // Opening the review changes nothing but the time.
+            let elapsed = w.reader().unwrap().session(s).unwrap().elapsed_ms
+                + i64::from(matches!(action, Action::ReviewNone));
             let before = dump(&sql(&dir));
             w.fail_next_commit(fault);
             assert!(
@@ -796,7 +800,7 @@ fn a_settled_row_can_be_chosen_and_scanned_again() {
     assert_eq!(progress.status, SessionStatus::Active);
     let collection = w.reader().unwrap().collection(c).unwrap();
     assert_eq!(collection.items[0].state, ItemState::Captured);
-    assert!(collection.remembered_in_review);
+    assert!(!collection.remembered_in_review);
 }
 
 #[test]

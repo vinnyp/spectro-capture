@@ -438,6 +438,7 @@ impl Writer {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         self.identity.check()?;
         if tx.execute("UPDATE session SET status='ended',elapsed_ms=?2,guard_count=?3,ended_at=?4 WHERE id=?1 AND status='active'",params![id,elapsed_ms,guard_count,at])? != 1 { return Err(Error::NotFound); }
+        tx.execute("UPDATE collection SET remembered_in_review=0 WHERE id=(SELECT collection_id FROM session WHERE id=?1)", [id])?;
         let summary = capture_summary(&tx, id)?;
         match tx.commit() {
             Ok(()) => self.identity.check().map_err(|_| Error::CommittedFileMoved),
@@ -601,7 +602,7 @@ impl Writer {
             {
                 return Err(Error::WrongItemState);
             }
-            Ok(Remember::Review(item))
+            Ok(item.map_or(Remember::Keep, |id| Remember::Review(Some(id))))
         })
     }
     pub fn leave_set_aside(
@@ -1152,20 +1153,34 @@ fn finish_progress(
     let (mut remembered, mut review) = match target {
         Remember::Next(after) => {
             let next = next_row(tx, session.collection_id, after)?;
-            (next, next.is_none() && undecided)
+            (next, false)
         }
-        Remember::Review(item) => (item, item.is_some() || undecided),
+        Remember::Review(Some(item)) => (Some(item), true),
+        Remember::Review(None) => (
+            tx.query_row(
+                "SELECT remembered_item_id FROM collection WHERE id=?1",
+                [session.collection_id],
+                |r| r.get(0),
+            )?,
+            false,
+        ),
         Remember::Keep => {
             let (item, review): (Option<i64>, bool) = tx.query_row(
                 "SELECT remembered_item_id,remembered_in_review FROM collection WHERE id=?1",
                 [session.collection_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let (valid, aside) = item.map(|id|tx.query_row("SELECT state='pending' OR state='set_aside',state='set_aside' FROM item WHERE id=?1",[id],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?)))).transpose()?.unwrap_or((false,false));
-            (
-                item.filter(|_| valid),
-                review && aside || undecided && (review || !pending),
-            )
+            let aside = item
+                .map(|id| {
+                    tx.query_row(
+                        "SELECT state='set_aside' FROM item WHERE id=?1",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                })
+                .transpose()?
+                .unwrap_or(false);
+            (item, review && aside)
         }
     };
     let complete = !pending && !undecided;
@@ -1288,7 +1303,7 @@ pub(crate) fn capture_summary(
         SELECT s.id,s.previous_session_id,s.elapsed_ms FROM session s JOIN chain c ON s.id=c.previous_session_id)
         SELECT (SELECT count(*) FROM item WHERE collection_id=s.collection_id AND state='captured'),
         (SELECT sum(elapsed_ms) FROM chain),
-        (SELECT count(DISTINCT item_id) FROM reading WHERE session_id IN (SELECT id FROM chain))
+        (SELECT count(DISTINCT r.item_id) FROM reading r JOIN item i ON i.id=r.item_id WHERE r.session_id IN (SELECT id FROM chain) AND i.state='captured')
         FROM session s WHERE s.id=?1", [session], |r| Ok(crate::CaptureSummary {
             captured: r.get(0)?, elapsed_ms: r.get(1)?, chain_captured: r.get(2)?,
         }))?)

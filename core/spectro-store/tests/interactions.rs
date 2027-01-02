@@ -101,6 +101,9 @@ fn constraints_reject_invalid_values_and_rollback_the_whole_batch_including_crea
     let mut e = entry();
     e.elapsed_ms = -1;
     bad.push(e);
+    let mut e = entry();
+    e.recorded_at = "2026-12-31T00:00:00Z".into();
+    bad.push(e);
     for e in bad {
         assert!(w.record_interactions(&[entry(), e]).is_err());
         assert!(!exists(&c));
@@ -197,12 +200,18 @@ fn tally_reads_a_complete_run_written_by_the_store_without_changing_the_file() {
         .output()
         .unwrap();
     assert!(
-        output.status.success(),
+        output.status.code() == Some(1),
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        data["tie_break"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("no result")
+    );
     assert_eq!(data["runs"][0]["slips"], 18);
     assert_eq!(data["runs"][0]["lookups"]["12"]["steps"], 1);
     assert_eq!(data["runs"][0]["lookups"]["18"]["seconds"], 0.5);
@@ -274,4 +283,31 @@ fn successful_and_failed_batches_leave_every_other_table_unchanged() {
     bad.kind = "invalid".into();
     assert!(writer.record_interactions(&[entry(), bad]).is_err());
     assert_eq!(before, contents(&connection));
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn confirmed_interaction_commit_is_success_and_is_not_retried() {
+    let (dir, mut writer, _, _, _) = setup();
+    writer.fail_next_commit(CommitFault::AfterCommit);
+    writer.record_interactions(&[entry(), entry()]).unwrap();
+    assert_eq!(
+        connection(&dir)
+            .query_row("SELECT count(*) FROM seam_interaction", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn recording_refuses_a_locked_writer_immediately_and_restores_its_timeout() {
+    let (dir, mut writer, _, _, _) = setup();
+    let c = connection(&dir);
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let before = std::time::Instant::now();
+    assert!(writer.record_interactions(&[entry()]).is_err());
+    assert!(before.elapsed() < std::time::Duration::from_millis(200));
+    c.execute_batch("ROLLBACK").unwrap();
+    writer.record_interactions(&[entry()]).unwrap();
 }

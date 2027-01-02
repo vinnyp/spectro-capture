@@ -37,8 +37,8 @@ extension CaptureEngineCalling {
     public var actionStep: @MainActor () -> Int? = { nil }
     public var beforeQuit: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
     public var canRecordInteractions: Bool {
-        !waitingForAnswer && pendingCommands.isEmpty && state != .capturing(.scanning) &&
-            state != .capturing(.review) && state != .capturing(.saving)
+        // Between swatches a write could hold up the next save, and the core refuses it.
+        !waitingForAnswer && pendingCommands.isEmpty && (!state.isCapturing || paused)
     }
     func reserveCommandNumber() -> UInt64 {
         let number = nextCommand; nextCommand += 1; return number

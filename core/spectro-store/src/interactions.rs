@@ -22,7 +22,7 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS seam_interaction (
     id INTEGER PRIMARY KEY,
     session_id INTEGER,
     elapsed_ms INTEGER NOT NULL CHECK (elapsed_ms >= 0),
-    recorded_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL CHECK (recorded_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'),
     version TEXT NOT NULL CHECK (version IN ('takeover','liveCollection')),
     step INTEGER CHECK (step BETWEEN 1 AND 18),
     kind TEXT NOT NULL CHECK (kind IN ('run_started','run_finished','run_abandoned','step_started','step_ended','press','move')),
@@ -44,32 +44,43 @@ impl Writer {
         let (fail_at, commit_fault) = self.take_faults();
         self.identity.check()?;
         verify(&self.connection)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        self.identity.check()?;
-        tx.execute_batch(TABLE)?;
-        fault(fail_at, SaveStep::Reading)?;
-        for (index, e) in entries.iter().enumerate() {
-            let needed = e.needed.as_ref().map(serde_json::to_string).transpose()?;
-            tx.execute("INSERT INTO seam_interaction (session_id,elapsed_ms,recorded_at,version,step,kind,action,input,surface,outcome,reason,item_id,target_item_id,needed,waiting) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        self.connection.busy_timeout(std::time::Duration::ZERO)?;
+        let result = (|| {
+            let tx = self
+                .connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            self.identity.check()?;
+            tx.execute_batch(TABLE)?;
+            fault(fail_at, SaveStep::Reading)?;
+            for (index, e) in entries.iter().enumerate() {
+                let needed = e.needed.as_ref().map(serde_json::to_string).transpose()?;
+                tx.execute("INSERT INTO seam_interaction (session_id,elapsed_ms,recorded_at,version,step,kind,action,input,surface,outcome,reason,item_id,target_item_id,needed,waiting) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 params![e.session_id,e.elapsed_ms,e.recorded_at,e.version,e.step,e.kind,e.action,e.input,e.surface,e.outcome,e.reason,e.item_id,e.target_item_id,needed,e.waiting])?;
-            fault(fail_at, SaveStep::Sample(index))?;
-        }
-        fault(fail_at, SaveStep::BeforeCommit)?;
-        let id = tx.last_insert_rowid();
-        if let Some(after) = commit_fault {
-            if after {
-                tx.commit()?;
-            } else {
-                drop(tx);
+                fault(fail_at, SaveStep::Sample(index))?;
             }
-            let source = rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
-                None,
-            );
-            return Err(commit_error(&self.identity, "seam_interaction", id, source));
+            fault(fail_at, SaveStep::BeforeCommit)?;
+            let id = tx.last_insert_rowid();
+            if let Some(after) = commit_fault {
+                if after {
+                    tx.commit()?;
+                } else {
+                    drop(tx);
+                }
+                let source = rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
+                    None,
+                );
+                return Err(commit_error(&self.identity, "seam_interaction", id, source));
+            }
+            commit(tx, &self.identity, "seam_interaction", id)
+        })();
+        self.connection.busy_timeout(self.lock_retry_window.get())?;
+        match result {
+            Err(Error::Commit {
+                outcome: CommitOutcome::Saved,
+                ..
+            }) => Ok(()),
+            other => other,
         }
-        commit(tx, &self.identity, "seam_interaction", id)
     }
 }
