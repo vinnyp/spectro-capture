@@ -45,7 +45,7 @@ final class LiveSeamTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 20), .completed)
         element(app, "row.SC-001").click()
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(element(app, "capture-focus-notice").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "capture-focus-notice").waitForExistence(timeout: 10), app.debugDescription)
         element(app, "recent.1").click()
         app.typeKey(.return, modifierFlags: [])
         counter(app, "sample 2 of 3")

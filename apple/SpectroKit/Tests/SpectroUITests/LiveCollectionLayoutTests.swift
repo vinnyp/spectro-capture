@@ -5,8 +5,9 @@ import Testing
 @testable import SpectroUI
 
 @MainActor @Suite(.serialized) struct LiveCollectionLayoutTests {
+    /// A screen of unknown colors shows every mark, which is the tallest recents get.
     private func host(_ f: ViewFixture, _ theme: ColorScheme = .light) -> ViewWindow {
-        ViewWindow(CaptureRootView(model: f.model, version: .liveCollection).environment(\.colorScheme, theme),
+        ViewWindow(CaptureRootView(model: f.model, version: .liveCollection, displayGamut: { nil }).environment(\.colorScheme, theme),
             width: 1000, height: 680, keyWindow: true)
     }
     private func aside(_ f: ViewFixture) {

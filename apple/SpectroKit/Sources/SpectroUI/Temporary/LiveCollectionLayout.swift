@@ -59,7 +59,7 @@ struct LiveCollectionLayout: View {
                     .accessibilityIdentifier("mode.capture")
                 Spacer(minLength: 0)
                 if model.currentRowID != nil && !model.paused {
-                    VStack(alignment: .trailing, spacing: 0) {
+                    HStack(spacing: 12) {
                         Text(position).accessibilityIdentifier("position")
                         CaptureTallies(rows: model.rows, captured: model.captured)
                     }.designText("label")
@@ -154,7 +154,7 @@ struct LiveCollectionLayout: View {
             }
             SampleCounter(filled: model.samples.map { $0 != nil }, activity: activity)
                 .accessibilityIdentifier("counter").frame(height: 48, alignment: .leading)
-        }.padding(.horizontal, 16).padding(.vertical, 8)
+        }.padding(.horizontal, 16).padding(.vertical, 4)
             .background(DesignTokens.color("tag", scheme), in: SwatchTagShape())
     }
 

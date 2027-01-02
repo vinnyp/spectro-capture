@@ -134,7 +134,7 @@ import Testing
     @Test(arguments: [ColorScheme.light, .dark]) func summaryRecentsKeepTheirReadableWidth(_ theme: ColorScheme) async throws {
         let f = ViewFixture(); defer { f.cleanup() }; takeoverFive(f)
         f.model.consume(.sessionSummary(collection: 1, captured: 5, elapsedMs: 15000, chainCaptured: 5))
-        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover).environment(\.colorScheme, theme), width: 1000, height: 680)
+        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover, displayGamut: { nil }).environment(\.colorScheme, theme), width: 1000, height: 680)
         defer { host.close() }; await host.settleAsync()
         for row in 2...6 {
             let element = try #require(host.find("recent.\(row)"))
@@ -154,7 +154,7 @@ extension TakeoverMinimumTests {
             f.model.consume(.flagUnchanged(row: 3, reason: .stillWaiting))
             f.model.consume(.samplesDiscarded(row: 7, count: 5, reason: .paused))
         }
-        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover), width: 1000, height: 680)
+        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover, displayGamut: { nil }), width: 1000, height: 680)
         defer { host.close() }; await host.settleAsync()
         let recents = try #require(host.find("recents"))
         let frame = try #require(recents.value(forKey: "accessibilityFrame") as? NSValue).rectValue
