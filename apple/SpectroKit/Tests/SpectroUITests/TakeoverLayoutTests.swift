@@ -177,3 +177,17 @@ extension TakeoverLayoutTests {
         #expect(f.model.confirmation?.id == "Capture.E23")
     }
 }
+
+extension TakeoverLayoutTests {
+    @Test(arguments: [false, true]) func collectionShowsTheIgnoredShortcutNotice(_ period: Bool) async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        let host = ViewWindow(TakeoverLayout(model: f.model, display: nil), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        try host.press("takeover.show-collection"); await host.settleAsync()
+        try await host.key(period ? "." : "\r", code: period ? 47 : 36, modifiers: period ? .command : [])
+        #expect(f.model.shortcutNotice == TemporaryCopy.captureFocusRequired)
+        #expect(host.find("capture-focus-notice") != nil)
+        #expect(host.elements.contains { host.text($0, "accessibilityValue") == TemporaryCopy.captureFocusRequired })
+    }
+}

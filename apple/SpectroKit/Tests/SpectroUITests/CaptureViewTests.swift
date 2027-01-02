@@ -10,6 +10,7 @@ import SystemSeamsTesting
     var presses = 0
     var calls: [String] = []
     var commands: [CaptureCommand] = []
+    var commandNumbers: [UInt64] = []
     var record: ((UInt64, [Interaction]) throws -> Void)?
     func createFile(path: String, lock: String) throws { calls.append("create:\(path)") }
     func openFile(path: String, lock: String) throws { calls.append("open:\(path)") }
@@ -21,7 +22,7 @@ import SystemSeamsTesting
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
     func command(number: UInt64, command: CaptureCommand) throws {
-        commands.append(command)
+        commands.append(command); commandNumbers.append(number)
         switch command {
         case let .save(row): calls.append("save:\(row)")
         case let .retake(row, index): calls.append("retake:\(row):\(index)")

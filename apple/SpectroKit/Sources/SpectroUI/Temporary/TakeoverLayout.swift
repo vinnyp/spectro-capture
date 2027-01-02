@@ -49,6 +49,9 @@ struct TakeoverLayout: View {
                             HStack {
                                 Text(model.collection?.name ?? "SpectroCapture").designText("title")
                                 Spacer()
+                                if let line = model.shortcutNotice {
+                                    Text(line).designText("body").accessibilityIdentifier("capture-focus-notice")
+                                }
                                 Button(TemporaryCopy.backToScanning) { visiting = false; model.move("leave_collection", surface: "capture") }
                                     .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("takeover.back")
                             }.padding(24)

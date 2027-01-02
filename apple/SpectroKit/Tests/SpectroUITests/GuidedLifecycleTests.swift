@@ -20,11 +20,11 @@ import Testing
         model = CaptureModel(stream: stream, facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
             cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(), home: root, support: root,
             defaults: defaults, now: { [time] in time.now })
-        guide = GuidedRun(model: model, home: root, defaults: defaults, now: { [time] in time.now })
+        guide = GuidedRun(model: model, home: root, defaults: defaults, now: { [time] in time.now }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     func until(_ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + .seconds(300)
         while !predicate(), ContinuousClock.now < deadline { clock.advance(nanoseconds: 0); await Task.yield() }
         try #require(predicate(), "step \(guide.step), state \(model.state), message \(guide.message ?? "none")")
     }

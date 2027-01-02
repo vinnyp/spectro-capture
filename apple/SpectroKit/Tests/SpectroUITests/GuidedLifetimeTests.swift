@@ -18,7 +18,7 @@ import Testing
         let model = CaptureModel(stream: stream, facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
             cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(), home: root, support: root,
             defaults: defaults, now: { time.now })
-        let guide = GuidedRun(model: model, home: root, defaults: defaults, now: { time.now })
+        let guide = GuidedRun(model: model, home: root, defaults: defaults, now: { time.now }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
         func until(_ predicate: () -> Bool) async throws {
             let limit = ContinuousClock.now + .seconds(300)
             while !predicate(), ContinuousClock.now < limit { clock.advance(nanoseconds: 0); await Task.yield() }
@@ -67,8 +67,8 @@ import Testing
         let a = ViewFixture(), b = ViewFixture(); defer { a.cleanup(); b.cleanup() }
         a.ready(); b.ready()
         let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let first = GuidedRun(model: a.model, home: a.root, defaults: UserDefaults(suiteName: a.suite)!, date: { date })
-        let second = GuidedRun(model: b.model, home: a.root, defaults: UserDefaults(suiteName: b.suite)!, date: { date })
+        let first = GuidedRun(model: a.model, home: a.root, defaults: UserDefaults(suiteName: a.suite)!, date: { date }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
+        let second = GuidedRun(model: b.model, home: a.root, defaults: UserDefaults(suiteName: b.suite)!, date: { date }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
         first.start(1)
         let original = try #require(a.model.path)
         try Data("synthetic sentinel".utf8).write(to: original)

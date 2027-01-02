@@ -70,7 +70,7 @@ import Testing
         let model = CaptureModel(stream: stream, facts: FixedMachineFacts(freeBytes: 2_000_000_000, outputMuted: false),
             cues: RecordingCuePlayer(), announcements: RecordingAnnouncer(), home: root, support: root,
             defaults: defaults, now: { time.now })
-        let guide = GuidedRun(model: model, home: root, defaults: defaults, now: { time.now })
+        let guide = GuidedRun(model: model, home: root, defaults: defaults, now: { time.now }, wait: neverGuideDeadline, recorderWait: neverGuideDeadline)
         var owner: URL?
         if remembered {
             model.choosePlace(root)
@@ -153,7 +153,7 @@ import Testing
         }
         if model.paused {
             if !slips { try await button("takeover.back") }
-            try await button("capture.resume")
+            try await host.key(".", code: 47, modifiers: .command)
             try await until { !model.paused }
         }
         if slips && version == .liveCollection { try focusCapture() } // The slip deliberately moved focus into the table.
@@ -171,7 +171,7 @@ import Testing
         try await until { guide.step == 13 }
         if version == .takeover { try await button("takeover.back"); await draw() }
         if slips { try focusCapture(); try await host.key() }
-        try await button("capture.resume"); try await until { !model.paused }
+        try await host.key(".", code: 47, modifiers: .command); try await until { !model.paused }
         try await scanSet(14)
         try await button("end-session"); try await button("confirmation.1")
         try await until { guide.step == 15 && model.place == .review }
@@ -184,7 +184,7 @@ import Testing
         try await button("set-aside.close-review"); try await until { guide.step == 18 }
         try await recent("SC-002"); try await until { guide.returning }
         #expect(guide.finished.contains(number))
-        #expect(GuidedRun(model: model, home: root, defaults: defaults).finished == [number], "A later launch still shows it done")
+        #expect(GuidedRun(model: model, home: root, defaults: defaults, wait: neverGuideDeadline, recorderWait: neverGuideDeadline).finished == [number], "A later launch still shows it done")
         try await button("seam-run.back")
         try await until { remembered ? model.state == .ready && model.path == owner : model.state == .choosingPlace }
         let persisted = try tally([runFile.path])

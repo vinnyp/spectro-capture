@@ -13,7 +13,9 @@ import SpectroCore
     private let write: (UInt64, [Interaction]) throws -> Void
     private var pending: (number: UInt64, count: Int)?
     private var requested = false
-    private var completion: ((Bool) -> Void)?
+    private var completions: [(Bool) -> Void] = []
+    private var pausing = false
+    private var pausePending = false
     private var deadline: Task<Void, Never>?
     var step: Int?
     var session: Int64?
@@ -25,6 +27,8 @@ import SpectroCore
         self.model = model; self.version = version; self.now = now; self.wait = wait; origin = now()
         self.write = write ?? { [weak model] number, entries in try model?.recordInteractions(number: number, entries: entries) }
     }
+
+    deinit { deadline?.cancel() }
 
     func append(kind: String, action: String? = nil, target: Int64? = nil, needed: [String]? = nil,
                 press: CaptureActionResult? = nil, time: ContinuousClock.Instant? = nil, surface: String? = nil) {
@@ -51,8 +55,22 @@ import SpectroCore
             answered(number: number, refusal: refusal)
             if refusal != nil { return }
         }
-        if completion != nil || model.paused || model.state == .halted || model.state == .finished { requested = true }
+        if !completions.isEmpty || model.paused || model.state == .halted || model.state == .finished { requested = true }
+        if pausing {
+            switch event {
+            case .rowSaved, .saveRefused, .captureStateChanged, .reviewListChanged, .captureStarted:
+                pausePending = false
+            default: break
+            }
+            pauseIfNeeded()
+        }
         attempt()
+    }
+
+    private func pauseIfNeeded() {
+        guard pausing, !pausePending, model.state.isCapturing, !model.paused else { return }
+        pausePending = true
+        model.pauseForRecording()
     }
 
     func answered(number: UInt64, refusal: InteractionReason?) {
@@ -60,7 +78,7 @@ import SpectroCore
         if refusal == nil { entries.removeFirst(pending.count) }
         self.pending = nil
         // A refusal waits for another safe boundary rather than spinning on a broken store.
-        requested = refusal == nil && completion != nil
+        requested = refusal == nil && !completions.isEmpty
     }
 
     private func attempt() {
@@ -87,8 +105,10 @@ import SpectroCore
         }
     }
 
-    func drain(_ done: @escaping (Bool) -> Void) {
-        completion = done
+    func drain(pausing: Bool = false, _ done: @escaping (Bool) -> Void) {
+        completions.append(done)
+        self.pausing = self.pausing || pausing
+        pauseIfNeeded()
         deadline?.cancel()
         deadline = Task { [weak self, wait] in
             do { try await wait() } catch { return }
@@ -99,7 +119,9 @@ import SpectroCore
 
     private func complete() {
         deadline?.cancel(); deadline = nil
-        let done = completion; completion = nil; done?(entries.isEmpty && pending == nil)
+        let callbacks = completions, saved = entries.isEmpty && pending == nil
+        completions = []; pausing = false; pausePending = false
+        for done in callbacks { done(saved) }
     }
 }
 

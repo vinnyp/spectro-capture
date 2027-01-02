@@ -351,6 +351,8 @@ extension CaptureEngineCalling {
         value.control = name
         onAction(value)
     }
+    private var silentRejection: Rejection?
+    func endForRecording() { cancelConfirmation(); send(.end, reporting: false) }
     func pauseForRecording() { send(.pause, reporting: false) }
     private func send(_ command: CaptureCommand, reporting: Bool = true) {
         let number = reserveCommandNumber()
@@ -521,7 +523,8 @@ extension CaptureEngineCalling {
                 reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection,
                 input: pending.input, pressedAt: pending.pressedAt, recordedAt: pending.recordedAt,
                 waiting: pending.waiting && rejection != .saving && rejection != .scanInFlight, surface: pending.surface, step: pending.step)
-            if silentCommands.remove(number) == nil { onAction(answer) }
+            if silentCommands.remove(number) == nil { silentRejection = nil; onAction(answer) }
+            else { silentRejection = rejection }
         case let .captureStateChanged(value, row, isPaused):
             let previousPlace = place, wasPaused = paused, previousRow = currentRowID
             place = value; currentRowID = row; paused = isPaused
@@ -641,6 +644,8 @@ extension CaptureEngineCalling {
         case .triggerAccepted:
             discardNotice = nil; notice = nil; pausedDropped = 0; shortcutNotice = nil
             if scanAvailable { state = .capturing(.scanning) }
+        case let .commandRejected(reason) where silentRejection == reason:
+            silentRejection = nil
         case let .triggerRejected(reason), let .commandRejected(reason):
             cues.play(.pressRejected); announce(TemporaryCopy.rejected(reason))
         case let .sampleAccepted(row, index, color, count, total):

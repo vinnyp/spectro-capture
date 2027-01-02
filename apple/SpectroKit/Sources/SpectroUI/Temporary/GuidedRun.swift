@@ -28,8 +28,20 @@ import SwiftUI
     public static let versions: [SeamVersion] = [.takeover, .liveCollection, .liveCollection, .takeover, .takeover, .liveCollection]
     public private(set) var step = 0
     public private(set) var version: SeamVersion = .takeover
-    public private(set) var active = false
-    public private(set) var returning = false
+    private enum Phase {
+        case idle, preparing, running
+        case ending(abandoned: Bool, pending: Bool)
+        case saving(abandoned: Bool), returned(abandoned: Bool), stalled(abandoned: Bool)
+    }
+    private var phase: Phase = .idle
+    public var active: Bool {
+        switch phase { case .idle, .returned: false; default: true }
+    }
+    public var returning: Bool { if case .returned = phase { true } else { false } }
+    private var preparing: Bool { if case .preparing = phase { true } else { false } }
+    private var ending: Bool {
+        switch phase { case .ending, .saving: true; default: false }
+    }
     /// Kept between launches, because the six runs need not happen in one sitting.
     public private(set) var finished: Set<Int> { didSet { defaults.set(finished.sorted(), forKey: Self.finishedKey) } }
     static let finishedKey = "SpectroCapture.seamRunsFinished"
@@ -49,23 +61,24 @@ import SwiftUI
     private let now: () -> ContinuousClock.Instant
     private let date: () -> Date
     @ObservationIgnored private var recorder: InteractionRecorder?
-    private var preparing = false
     private var retaken = false
     private var lookupSelection: Int64?
     private var previousSelection: Int64?
-    private var ending = false
-    private var abandoned = false
     private var stranded = false
-    private var terminalRecorded = false
-    private var endPending = false
-    private var draining = false
+    private let wait: @Sendable () async throws -> Void
+    private let recorderWait: @Sendable () async throws -> Void
     @ObservationIgnored private var endingDeadline: Task<Void, Never>?
 
     public init(model: CaptureModel, home: URL, defaults: UserDefaults,
-                now: @escaping () -> ContinuousClock.Instant = { .now }, date: @escaping () -> Date = Date.init) {
+                now: @escaping () -> ContinuousClock.Instant = { .now }, date: @escaping () -> Date = Date.init,
+                wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) },
+                recorderWait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }) {
         self.model = model; self.home = home; self.defaults = defaults
+        self.wait = wait; self.recorderWait = recorderWait
         finished = Set(defaults.array(forKey: Self.finishedKey) as? [Int] ?? []); self.now = now; self.date = date
     }
+
+    deinit { endingDeadline?.cancel() }
 
     public func layoutVersion(fallback: SeamVersion) -> SeamVersion {
         active || returning || ending ? version : fallback
@@ -86,18 +99,15 @@ import SwiftUI
                 folder = parent.appendingPathComponent(base + " (\(suffix))", isDirectory: true); suffix += 1
             }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            self.number = number; self.version = version; active = true; preparing = true
-            message = nil; step = 0; ending = false; retaken = false
-            abandoned = false; stranded = false; terminalRecorded = false; saveFailed = false; endPending = false; draining = false
-            let recorder = InteractionRecorder(model: model, version: version, now: now)
+            self.number = number; self.version = version; phase = .preparing
+            message = nil; step = 0; retaken = false
+            stranded = false; saveFailed = false
+            let recorder = InteractionRecorder(model: model, version: version, now: now, wait: recorderWait)
             self.recorder = recorder
             model.actionStep = { [weak self] in self?.step }
             model.onAction = { [weak self, weak recorder] press in
                 guard let self, let recorder, active else { return }
-                if ending {
-                    if case .end? = press.action, press.rejection != nil { endPending = false }
-                    return
-                }
+                if ending { return }
                 recorder.append(kind: "press", action: press.action?.recordedAction ?? press.control, press: press)
                 if case .retake? = press.action, !press.ignored, press.rejection == nil, step == 7 { retaken = true }
             }
@@ -114,8 +124,7 @@ import SwiftUI
             model.onConsumed = { [weak self] event in self?.consumed(event) }
             model.beforeQuit = { [weak self, weak recorder] done in
                 guard let self, let recorder, active else { done(); return }
-                if model.state.isCapturing && !model.paused { model.pauseForRecording() }
-                recorder.drain { _ in done() }
+                recorder.drain(pausing: !ending) { _ in done() }
             }
             model.createRunFile(in: folder)
         } catch { message = error.localizedDescription }
@@ -142,10 +151,21 @@ import SwiftUI
     private func consumed(_ event: EngineEvent) {
         recorder?.consumed(event)
         guard active else { return }
+        if case let .stalled(abandoned) = phase, model.state == .halted || model.state == .fatal {
+            phase = .ending(abandoned: abandoned, pending: true)
+            saveRun(); return
+        }
         if ending {
-            if case .commandAnswered(_, .saving) = event { return }
-            if case .captureStarted = event { endPending = false }
-            continueEnding()
+            guard case let .ending(abandoned, _) = phase else { return }
+            switch event {
+            case let .commandAnswered(_, rejection):
+                if let rejection, rejection != .saving, model.state == .halted || model.state == .fatal { saveRun() }
+            case .rowSaved, .saveRefused, .captureStateChanged, .reviewListChanged, .captureStarted:
+                phase = .ending(abandoned: abandoned, pending: false)
+                continueEnding()
+            default:
+                continueEnding()
+            }
             return
         }
         if preparing {
@@ -157,7 +177,7 @@ import SwiftUI
                     NewItem(code: String(format: "SC-%03d", $0.offset + 1), name: $0.element, alternateCode: nil, alternateName: nil)
                 })
             case .collectionLoaded:
-                preparing = false
+                phase = .running
                 recorder?.append(kind: "run_started", action: InteractionRecorder.marker)
                 beginStep(); if model.device == .none { model.connectDemo() }
             default: break
@@ -180,7 +200,9 @@ import SwiftUI
     private func advance() {
         guard active, !preparing, !ending, (1...18).contains(step) else { return }
         // Recomputed each time: the next swatch can be reported before the last one's new state.
-        stranded = (step == 7 && !retaken && row("SC-005")?.state == .captured) ||
+        stranded = (step == 4 && row("SC-002")?.state == .captured && row("SC-003")?.state == .setAside) ||
+            (step == 14 && model.state == .finished && model.place != .review) ||
+            (step == 7 && !retaken && row("SC-005")?.state == .captured) ||
             (step == 5 && row("SC-003")?.state == .pending && model.currentRow?.code != "SC-003")
         if stranded { return }
         let done: Bool
@@ -216,43 +238,56 @@ import SwiftUI
     }
 
     private func finish(abandoned: Bool) {
-        ending = true; self.abandoned = abandoned; message = "Ending the run…"
-        if !terminalRecorded {
+        let outcome: Bool
+        if case let .stalled(previous) = phase { outcome = previous }
+        else {
+            outcome = abandoned
             recorder?.append(kind: abandoned ? "run_abandoned" : "run_finished")
-            terminalRecorded = true
         }
+        phase = .ending(abandoned: outcome, pending: false); message = "Ending the run…"
         endingDeadline?.cancel()
-        let deadline = ContinuousClock.now + .seconds(5)
-        endingDeadline = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard let self, active, ending, !draining else { return }
-            ending = false; endPending = false
-            message = "The session could not be ended. Try Abandon again."
+        endingDeadline = Task { [weak self, wait] in
+            do { try await wait() } catch { return }
+            guard let self, case let .ending(abandoned, _) = phase else { return }
+            if model.state == .halted || model.state == .fatal { saveRun() }
+            else {
+                phase = .stalled(abandoned: abandoned)
+                message = "The session could not be ended. Try Abandon again."
+            }
         }
         continueEnding()
     }
 
     private func continueEnding() {
-        guard ending, !draining else { return }
+        guard case let .ending(abandoned, pending) = phase else { return }
         if model.state.isCapturing || model.state == .halted {
-            if !endPending { endPending = true; model.end() }
+            if !pending {
+                phase = .ending(abandoned: abandoned, pending: true)
+                model.endForRecording()
+            }
             return
         }
         guard !model.waitingForAnswer, model.state != .opening else { return }
-        endingDeadline?.cancel(); endingDeadline = nil
         saveRun()
     }
 
     public func saveRun() {
-        guard ending, !draining else { return }
-        draining = true; returning = false; saveFailed = false
+        let abandoned: Bool
+        switch phase {
+        case let .ending(value, _), let .returned(value): abandoned = value
+        default: return
+        }
+        endingDeadline?.cancel(); endingDeadline = nil
+        phase = .saving(abandoned: abandoned); saveFailed = false
         message = "Saving the run…"
         recorder?.drain { [weak self] saved in
             guard let self else { return }
-            draining = false
             // A start requested before Abandon may deliver after the first drain.
-            if model.state.isCapturing || model.waitingForAnswer { continueEnding(); return }
-            active = false; returning = true; saveFailed = !saved
+            if model.state.isCapturing || model.waitingForAnswer {
+                phase = .ending(abandoned: abandoned, pending: false)
+                continueEnding(); return
+            }
+            phase = .returned(abandoned: abandoned); saveFailed = !saved
             if saved, !abandoned, let number { finished.insert(number) }
             message = saved ? (abandoned ? "Run abandoned" : "Run finished") :
                 "Run not saved. Try saving again, or repeat this run."
@@ -263,7 +298,7 @@ import SwiftUI
         guard returning else { return }
         model.onAction = { _ in }; model.onMove = { _ in }; model.onConsumed = { _ in }
         model.actionStep = { nil }; model.beforeQuit = { $0() }
-        recorder = nil; returning = false; ending = false; message = nil; step = 0
+        recorder = nil; phase = .idle; message = nil; step = 0
         model.returnFromRun()
     }
 }

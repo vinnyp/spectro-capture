@@ -81,3 +81,20 @@ extension SharedTableTests {
         #expect(moves.map(\.action) == ["scroll"])
     }
 }
+
+extension SharedTableTests {
+    @Test func pressAndDragRecordsOnlyTheFinalSelection() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let host = ViewWindow(CaptureRootView(model: f.model)); defer { host.close() }
+        await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        let keys = try #require(host.views(CaptureKeys.Probe.self).first)
+        var selections: [Int64?] = []
+        f.model.onMove = { if $0.action == "selection" { selections.append(f.model.selection) } }
+        keys.tablePressed(table, row: 1, modifiers: [])
+        table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        await host.settleAsync()
+        #expect(f.model.selection == 4)
+        #expect(selections == [4])
+    }
+}

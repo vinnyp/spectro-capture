@@ -126,8 +126,9 @@ struct CaptureKeys: NSViewRepresentable {
         func tablePressed(_ table: NSTableView, row: Int, modifiers: NSEvent.ModifierFlags) {
             let plain = modifiers.intersection(.deviceIndependentFlagsMask).isEmpty
             let id = plain && model.rows.indices.contains(row) ? model.rows[row].id : nil
+            let selection = model.selection
             focus.focusTable(table) { [weak model] in
-                if let id, model?.selection != id { model?.selectRow(id) }
+                if let id, model?.selection == selection, model?.selection != id { model?.selectRow(id) }
             }
         }
         private static func swatchTable(under event: NSEvent) -> NSTableView? {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 private struct MeasurementRow: Identifiable, Equatable {
     let id: Int
@@ -113,30 +114,29 @@ private struct MeasurementFigure: Encodable {
     }
 }
 
-private final class MeasurementCheckpoint: @unchecked Sendable {
-    private let lock = NSLock()
+private final class MeasurementCheckpoint: Sendable {
     private let path: URL
-    private var expired = false
+    private let expired = Mutex(false)
     init(_ path: URL) { self.path = path }
     func write(_ output: [String: Any]) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard !expired else { return }
-        try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
+        let data = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
+        try expired.withLock { if !$0 { try data.write(to: path, options: .atomic) } }
     }
     func expire() {
-        lock.lock(); defer { lock.unlock() }
-        var output = (try? Data(contentsOf: path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        expired = true
-        if let input = output["input"] as? String, var figures = output["figures"] as? [String: [String: Any]],
-           var figure = figures[input], figure["status"] as? String != "complete" {
-            figure["status"] = "timedOut"; figure.removeValue(forKey: "met")
-            figures[input] = figure; output["figures"] = figures
-        }
-        output["measurementError"] = "Harness exceeded 30 minutes"
-        let prior = output["overall"] as? String ?? ""
-        output["overall"] = (prior.contains("missed") ? "missed; " : "") + "timed out; incomplete (30-minute limit)"
-        if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: path, options: .atomic)
+        expired.withLock { expired in
+            expired = true
+            var output = (try? Data(contentsOf: path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            if let input = output["input"] as? String, var figures = output["figures"] as? [String: [String: Any]],
+               var figure = figures[input], figure["status"] as? String != "complete" {
+                figure["status"] = "timedOut"; figure.removeValue(forKey: "met")
+                figures[input] = figure; output["figures"] = figures
+            }
+            output["measurementError"] = "Harness exceeded 30 minutes"
+            let prior = output["overall"] as? String ?? ""
+            output["overall"] = (prior.contains("missed") ? "missed; " : "") + "timed out; incomplete (30-minute limit)"
+            if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: path, options: .atomic)
+            }
         }
     }
 }
