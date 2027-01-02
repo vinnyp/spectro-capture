@@ -711,57 +711,62 @@ fn every_command_is_answered_once_with_the_states_rejection_precedence() {
             ],
         ),
     ];
-    for (state, expectations) in cases {
-        for (command, expected) in commands().into_iter().zip(expectations) {
-            let h = Harness::setup(
-                if state == "complete" { 1 } else { 2 },
-                state.starts_with("review"),
-            );
-            if state != "no session" {
-                h.start();
-            }
-            match state {
-                "halted" => {
-                    h.engine.disconnect().unwrap();
-                    assert!(matches!(h.next(), EngineEvent::Halted { .. }));
-                    assert_eq!(h.next(), EngineEvent::Disconnected);
-                }
-                "quitting" => {
-                    h.engine.prepare_to_quit().unwrap();
-                    assert_eq!(h.next(), EngineEvent::ReadyToQuit);
-                }
-                "complete" => {
-                    h.save(1);
-                    assert!(matches!(h.next(), EngineEvent::CaptureComplete { .. }));
-                }
-                "paused" => h.act(CaptureCommand::Pause),
-                "scanning" => h.act(CaptureCommand::Trigger { row: 1 }),
-                "full set" => {
-                    for _ in 0..3 {
-                        h.sample(1);
+    // Each state waits mostly on the disk, so they run side by side.
+    std::thread::scope(|scope| {
+        for (state, expectations) in cases {
+            scope.spawn(move || {
+                for (command, expected) in commands().into_iter().zip(expectations) {
+                    let h = Harness::setup(
+                        if state == "complete" { 1 } else { 2 },
+                        state.starts_with("review"),
+                    );
+                    if state != "no session" {
+                        h.start();
                     }
-                }
-                "review list" | "review row" => {
-                    h.act(CaptureCommand::ReviewNow);
-                    h.barrier();
-                    if state == "review row" {
-                        h.choose(1);
+                    match state {
+                        "halted" => {
+                            h.engine.disconnect().unwrap();
+                            assert!(matches!(h.next(), EngineEvent::Halted { .. }));
+                            assert_eq!(h.next(), EngineEvent::Disconnected);
+                        }
+                        "quitting" => {
+                            h.engine.prepare_to_quit().unwrap();
+                            assert_eq!(h.next(), EngineEvent::ReadyToQuit);
+                        }
+                        "complete" => {
+                            h.save(1);
+                            assert!(matches!(h.next(), EngineEvent::CaptureComplete { .. }));
+                        }
+                        "paused" => h.act(CaptureCommand::Pause),
+                        "scanning" => h.act(CaptureCommand::Trigger { row: 1 }),
+                        "full set" => {
+                            for _ in 0..3 {
+                                h.sample(1);
+                            }
+                        }
+                        "review list" | "review row" => {
+                            h.act(CaptureCommand::ReviewNow);
+                            h.barrier();
+                            if state == "review row" {
+                                h.choose(1);
+                            }
+                        }
+                        _ => {}
                     }
+                    let n = number();
+                    h.engine.command(n, command).unwrap();
+                    assert_eq!(h.answer(n), expected, "{state}: {command:?}");
+                    // A second command forms a coordinator barrier: a duplicate answer to the first
+                    // number would be observed here, including after end, save and quit.
+                    let barrier = number();
+                    h.engine
+                        .command(barrier, CaptureCommand::Trigger { row: -1 })
+                        .unwrap();
+                    h.answer(barrier);
                 }
-                _ => {}
-            }
-            let n = number();
-            h.engine.command(n, command).unwrap();
-            assert_eq!(h.answer(n), expected, "{state}: {command:?}");
-            // A second command forms a coordinator barrier: a duplicate answer to the first
-            // number would be observed here, including after end, save and quit.
-            let barrier = number();
-            h.engine
-                .command(barrier, CaptureCommand::Trigger { row: -1 })
-                .unwrap();
-            h.answer(barrier);
+            });
         }
-    }
+    });
 }
 #[cfg(feature = "test-controls")]
 struct Hold {
@@ -795,43 +800,47 @@ impl Drop for Hold {
 #[cfg(feature = "test-controls")]
 #[test]
 fn every_command_is_answered_once_while_starting_and_saving() {
-    for state in ["starting", "saving", "skipping"] {
-        for command in commands() {
-            let h = Harness::setup(2, false);
-            if state != "starting" {
-                h.start();
-                if state == "saving" {
-                    for _ in 0..3 {
-                        h.sample(1);
+    std::thread::scope(|scope| {
+        for state in ["starting", "saving", "skipping"] {
+            scope.spawn(move || {
+                for command in commands() {
+                    let h = Harness::setup(2, false);
+                    if state != "starting" {
+                        h.start();
+                        if state == "saving" {
+                            for _ in 0..3 {
+                                h.sample(1);
+                            }
+                        }
                     }
+                    let hold = Hold::install(&h);
+                    if state == "starting" {
+                        h.engine.start_capture(1, ShellFacts::default()).unwrap();
+                        assert!(matches!(h.next(), EngineEvent::PreflightReport { .. }));
+                    } else if state == "saving" {
+                        h.act(CaptureCommand::Save { row: 1 });
+                    } else {
+                        h.act(CaptureCommand::Skip { row: 1 });
+                    }
+                    let n = number();
+                    h.engine.command(n, command).unwrap();
+                    assert_eq!(
+                        h.answer(n),
+                        Some(if state == "starting" {
+                            Rejection::Starting
+                        } else {
+                            Rejection::Saving
+                        }),
+                        "{state}: {command:?}"
+                    );
+                    let n = number();
+                    h.engine.command(n, command).unwrap();
+                    h.answer(n);
+                    drop(hold);
                 }
-            }
-            let hold = Hold::install(&h);
-            if state == "starting" {
-                h.engine.start_capture(1, ShellFacts::default()).unwrap();
-                assert!(matches!(h.next(), EngineEvent::PreflightReport { .. }));
-            } else if state == "saving" {
-                h.act(CaptureCommand::Save { row: 1 });
-            } else {
-                h.act(CaptureCommand::Skip { row: 1 });
-            }
-            let n = number();
-            h.engine.command(n, command).unwrap();
-            assert_eq!(
-                h.answer(n),
-                Some(if state == "starting" {
-                    Rejection::Starting
-                } else {
-                    Rejection::Saving
-                }),
-                "{state}: {command:?}"
-            );
-            let n = number();
-            h.engine.command(n, command).unwrap();
-            h.answer(n);
-            drop(hold);
+            });
         }
-    }
+    });
 }
 #[cfg(feature = "test-controls")]
 #[test]
