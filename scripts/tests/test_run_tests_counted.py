@@ -28,6 +28,11 @@ class CountedTests(unittest.TestCase):
             self.assertNotEqual(self.run_output(mode, text), 0)
         self.assertEqual(self.run_output("swift", XCTEST + "\n" + SWIFT, 42), 42)
 
+    def test_a_swift_run_that_never_finishes_fails(self):
+        whole = XCTEST + "\n\u25c7 Test run started.\n" + SWIFT
+        self.assertEqual(self.run_output("swift", whole), 0)
+        self.assertNotEqual(self.run_output("swift", whole + "\n\u25c7 Test run started."), 0)
+
     def test_rust_summaries(self):
         self.assertEqual(self.run_output("rust", "test result: ok. 3 passed; 0 failed; 0 ignored"), 0)
         self.assertNotEqual(self.run_output("rust", "test result: ok. 0 passed; 0 failed"), 0)

@@ -19,8 +19,12 @@ def main():
         process = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors="replace")
         counts = {kind: 0 for kind in PATTERNS}
+        started = finished = 0
         for line in process.stdout:
             print(line, end="", flush=True)
+            # A test that stops the main run loop ends its process with status 0 and no summary.
+            started += "Test run started." in line
+            finished += bool(re.search(r"Test run with [0-9]+ tests?", line))
             for kind, pattern in PATTERNS.items():
                 match = re.search(pattern, line)
                 if match:
@@ -30,6 +34,9 @@ def main():
         sys.exit(str(error))
     if status:
         return status if status > 0 else 128 - status
+    if started > finished:
+        print(f"{started} Swift test runs started but {finished} finished", file=sys.stderr)
+        return 1
     required = ("xctest", "swift") if mode == "swift" else (mode,)
     missing = [kind for kind in required if not counts[kind]]
     if missing:
