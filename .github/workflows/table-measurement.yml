@@ -60,7 +60,21 @@ jobs:
       - name: Measure the table
         run: |
           mkdir "$RUNNER_TEMP/table-normal"
-          SPECTRO_TABLE_MEASUREMENT="$RUNNER_TEMP/table-normal" "$RUNNER_TEMP/SpectroCaptureTestHost.app/Contents/MacOS/SpectroCaptureTestHost"
+          status=0
+          SPECTRO_TABLE_MEASUREMENT="$RUNNER_TEMP/table-normal" "$RUNNER_TEMP/SpectroCaptureTestHost.app/Contents/MacOS/SpectroCaptureTestHost" || status=$?
+          # An input too slow to finish is a result; an input with no verdict is not.
+          python3 - "$status" <<'PY'
+          import json, os, pathlib, sys
+          result = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'table-normal/table-measurement.json').read_text())
+          figures = result['figures']
+          unsettled = [name for name in result['expectedInputs']
+                       if figures.get(name, {}).get('status') != 'complete'
+                       and not (figures.get(name, {}).get('status') == 'timedOut' and figures[name].get('met') is False)]
+          timed_out = any(figure.get('status') == 'timedOut' for figure in figures.values())
+          assert result['expectedInputs'] and not unsettled, f'no verdict for {unsettled}'
+          assert result.get('resetFailed') is False, 'the run did not finish'
+          assert sys.argv[1] == '0' or timed_out, f'the harness exited {sys.argv[1]} without a timeout'
+          PY
       - name: Prove deliberately slow rendering reports misses
         run: |
           mkdir "$RUNNER_TEMP/table-slow"
