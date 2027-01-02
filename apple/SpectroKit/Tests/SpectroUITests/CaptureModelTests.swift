@@ -1139,3 +1139,30 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         #expect(h.model.state == .capturing(.waiting))
     }
 }
+
+@MainActor @Test func savingIsNotWaitingForScriptInput() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(h.model.scriptWaiting)
+    h.model.consume(.savingRow(row: 1))
+    #expect(!h.model.scriptWaiting)
+}
+
+@MainActor @Test func scanInFlightRefusalWasNotWaitingForScriptInput() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    var results: [CaptureActionResult] = []
+    h.model.onAction = { results.append($0) }
+    h.model.press()
+    h.model.consume(.commandAnswered(number: 1, rejection: .scanInFlight))
+    #expect(results.count == 1)
+    #expect(results.first?.waiting == false)
+    #expect(results.first?.rejection == .scanInFlight)
+}
+
+@MainActor @Test func interactionRecordingWaitsForPause() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(!h.model.canRecordInteractions)
+    h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: true))
+    #expect(h.model.canRecordInteractions)
+    h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: false))
+    #expect(!h.model.canRecordInteractions)
+}

@@ -208,18 +208,29 @@ extension CaptureKeyboardViewTests {
 }
 
 extension CaptureKeyboardViewTests {
-    /// The test window is never active, so AppKit ignores the click and only the app's own handling shows.
     @Test(arguments: [SeamVersion.liveCollection, .takeover]) func clickingARowGivesTheTableTheFocus(_ version: SeamVersion) async throws {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready()
         if version == .liveCollection { f.capturing() }
         let host = ViewWindow(CaptureRootView(model: f.model, version: version), keyWindow: true)
-        defer { host.close() }; await host.settleAsync()
+        defer { host.close() }
+        try await waitForUI(host) { host.views(CaptureKeys.Probe.self).contains { $0.monitor != nil } &&
+            host.views(NSTableView.self).contains { $0.tableColumns.count == 7 && $0.numberOfRows == f.model.rows.count } }
         let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
         #expect(host.window.firstResponder !== table)
         let keys = try #require(host.views(CaptureKeys.Probe.self).first)
-        keys.tablePressed(table, row: 1, modifiers: [])
+        var selections: [Int64?] = []
+        f.model.onMove = { if $0.action == "selection" { selections.append(f.model.selection) } }
+        let rect = table.rect(ofRow: 1)
+        let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point,
+                modifierFlags: [], timestamp: 0, windowNumber: host.window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            NSApplication.shared.sendEvent(event)
+        }
         #expect(host.window.firstResponder !== table)
-        await host.settleAsync()
+        try await waitForUI(host) { host.window.firstResponder === table && f.model.selection == f.model.rows[1].id }
+        #expect(selections == [f.model.rows[1].id])
         #expect(host.window.firstResponder === table)
         #expect(f.model.selection == f.model.rows[1].id)
         var moves: [CaptureMove] = []
@@ -309,4 +320,47 @@ extension CaptureKeyboardViewTests {
         await host.settleAsync(); try await host.key()
         #expect(f.engine.presses == 1)
     }
+}
+
+extension CaptureKeyboardViewTests {
+    @Test func tableFocusAndSelectionWaitForDefaultRunLoopMode() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let host = ViewWindow(CaptureRootView(model: f.model), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        let keys = try #require(host.views(CaptureKeys.Probe.self).first)
+        host.window.makeFirstResponder(nil)
+        let responder = host.window.firstResponder
+        keys.tablePressed(table, row: 1, modifiers: [])
+        runMode(.eventTracking)
+        #expect(host.window.firstResponder === responder)
+        #expect(f.model.selection == nil)
+        runMode(.default)
+        #expect(host.window.firstResponder === table)
+        #expect(f.model.selection == f.model.rows[1].id)
+    }
+
+    @Test func takeoverResumeRestoresLostFocus() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let host = ViewWindow(CaptureRootView(model: f.model, version: .takeover), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        try await waitForUI(host) { host.find("capture.resume") != nil }
+        host.window.makeFirstResponder(nil)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: false))
+        try await waitForUI(host) { host.window.firstResponder is CaptureKeyTarget.Probe }
+        #expect(host.window.firstResponder is CaptureKeyTarget.Probe)
+        try await host.key()
+        #expect(f.engine.presses == 1)
+    }
+}
+
+@MainActor private func runMode(_ mode: RunLoop.Mode) {
+    RunLoop.main.run(mode: mode, before: Date(timeIntervalSinceNow: 0.05))
+}
+
+@MainActor func waitForUI(_ host: ViewWindow, until ready: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(300)
+    while !ready() && ContinuousClock.now < deadline { await host.settleAsync() }
+    try #require(ready())
 }

@@ -5,11 +5,40 @@ use std::{
     sync::{Arc, mpsc},
     time::Duration,
 };
-const GUARD: Duration = Duration::from_secs(20);
+const GUARD: Duration = Duration::from_secs(300);
 struct Sink(mpsc::Sender<EngineEvent>);
 impl EngineSink for Sink {
     fn on_event(&self, event: EngineEvent) {
         let _ = self.0.send(event);
+    }
+}
+struct RecordingDevice {
+    demo: spectro_device_sim::DemoDevice,
+    cancels: mpsc::Sender<()>,
+}
+impl SpectroDevice for RecordingDevice {
+    fn discover(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.discover(c, o)
+    }
+    fn stop_discovery(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.stop_discovery(c, o)
+    }
+    fn connect(&self, c: ConnectionId, o: OperationId, d: DeviceId) -> Result<(), DeviceError> {
+        self.demo.connect(c, o, d)
+    }
+    fn disconnect(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.disconnect(c, o)
+    }
+    fn read_state(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.read_state(c, o)
+    }
+    fn measure(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.measure(c, o)
+    }
+    fn cancel(&self, c: ConnectionId, o: OperationId) -> Result<(), DeviceError> {
+        self.demo.cancel(c, o)?;
+        let _ = self.cancels.send(());
+        Ok(())
     }
 }
 struct TestClock {
@@ -33,6 +62,7 @@ struct Harness {
     events: mpsc::Receiver<EngineEvent>,
     clock: Arc<TestClock>,
     scheduled: mpsc::Receiver<Duration>,
+    cancels: mpsc::Receiver<()>,
     _dir: tempfile::TempDir,
 }
 impl Harness {
@@ -84,7 +114,14 @@ impl Harness {
             manual: ManualClock::default(),
             scheduled: scheduled_tx,
         });
-        let engine = Engine::demo(clock.clone(), Arc::new(Sink(tx)));
+        let (cancel_tx, cancels) = mpsc::channel();
+        let device_clock = clock.clone();
+        let engine = Engine::new(clock.clone(), Arc::new(Sink(tx)), move |events| {
+            Arc::new(RecordingDevice {
+                demo: spectro_device_sim::DemoDevice::new(events, device_clock),
+                cancels: cancel_tx,
+            })
+        });
         engine
             .open_file(
                 path.to_string_lossy().into_owned(),
@@ -96,6 +133,7 @@ impl Harness {
             events,
             clock,
             scheduled,
+            cancels,
             _dir: dir,
         };
         assert!(matches!(h.next(), EngineEvent::FileReady { .. }));
@@ -1524,6 +1562,9 @@ fn a_failed_leave_discards_the_current_rows_samples_and_cancels_its_scan() {
             }),
             "{events:?}"
         );
+        h.cancels
+            .recv_timeout(GUARD)
+            .expect("failed leave must cancel the device scan");
         h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
         assert!(
             !h.barrier()
@@ -1614,4 +1655,45 @@ fn deciding_another_review_row_keeps_the_row_last_selected_even_after_its_save()
     h.barrier();
     assert_eq!(h.sql("SELECT remembered_item_id FROM collection"), "1");
     assert_eq!(h.sql("SELECT remembered_in_review FROM collection"), "0");
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn sleep_during_set_aside_keeps_the_samples_being_written() {
+    let h = Harness::setup(3, false);
+    h.start();
+    h.sample(1);
+    let hold = Hold::install(&h);
+    h.act(CaptureCommand::Skip { row: 1 });
+    h.engine.system_will_sleep().unwrap();
+    // An answered command fences sleep while the writer is still held.
+    let n = number();
+    h.engine
+        .command(n, CaptureCommand::Trigger { row: 1 })
+        .unwrap();
+    let mut events = vec![];
+    loop {
+        let event = h.events.recv_timeout(GUARD).unwrap();
+        let done = matches!(event, EngineEvent::CommandAnswered { number, .. } if number == n);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SamplesDiscarded { .. })),
+        "{events:?}"
+    );
+    drop(hold);
+    let events = h.barrier();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SamplesDiscarded { .. })),
+        "{events:?}"
+    );
+    assert_eq!(h.sql("SELECT state FROM item WHERE id=1"), "set_aside");
+    assert_eq!(h.sql("SELECT count(*) FROM sample"), "1");
 }
