@@ -27,6 +27,8 @@
 
 Round 5 covered only GitHub's timing job, after its macOS 15 run failed on a real timed-out miss. The measurement reviewer read `1f1b02d` and found no blocker or major. Its two minor findings, that an expired run or a crash at the end could pass, are fixed in `3e2384d`. The job's check then accepted the real macOS 15 result and refused every altered case tried. The same reviewer then read `3e2384d` and the results page (`2a014ae`): no blocker or major, and every figure matched its source. Its corrections to the page's wording are applied.
 
+Round 6 covered one test-only commit, `12b5d96`. On GitHub, `one_sample_still_waits_for_explicit_save` failed once because its outside `sqlite3` command met a locked file and did not wait. The command now waits up to five seconds, as the nearby tests do. The test reviewer had no findings: the store's checkpoint after a write holds that lock briefly and normally, and the test proves what it did before. The cause is inferred; 300 local runs did not reproduce the failure.
+
 `core/spectro-store/src` and `core/spectro-engine/src` did not change after round 2.
 
 ## Blocker and major findings
