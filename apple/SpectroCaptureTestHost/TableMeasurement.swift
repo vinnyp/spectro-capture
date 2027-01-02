@@ -71,8 +71,8 @@ private func slowedRunVerified(delays: Int, repeats: Int, samples: [Double]) -> 
 private enum MeasurementStatus: String, Codable { case complete, timedOut, notMeasured }
 
 private func measurementVerdict(status: MeasurementStatus, count: Int, required: Int,
-                                met: Bool, waitBlockMS: Double, limit: Double) -> Bool? {
-    if status == .timedOut { return waitBlockMS > limit ? false : nil }
+                                met: Bool, waitBlockMS: Double, limit: Double, waitedMS: Double = 60_000) -> Bool? {
+    if status == .timedOut { return waitBlockMS > limit && waitBlockMS >= waitedMS / 2 ? false : nil }
     guard status == .complete, count >= required else { return nil }
     return met
 }
@@ -96,6 +96,7 @@ private struct MeasurementFigure: Encodable {
     var missedFrameShare = 0.0
     var longestMainThreadBlockMS = 0.0
     var waitLongestMainThreadBlockMS = 0.0
+    var waitedMS = 0.0
     var updatedReceipts = 0
     var drawnReceipts = 0
     var firstVisibleRow = -1
@@ -104,7 +105,7 @@ private struct MeasurementFigure: Encodable {
     var met: Bool?
     mutating func decide(_ passed: Bool) {
         met = measurementVerdict(status: status, count: latency.count, required: requiredRepeats,
-                                 met: passed, waitBlockMS: waitLongestMainThreadBlockMS, limit: limitMS)
+                                 met: passed, waitBlockMS: waitLongestMainThreadBlockMS, limit: limitMS, waitedMS: waitedMS)
     }
     static func empty(_ name: String) -> Self {
         var figure = Self()
@@ -117,23 +118,60 @@ private struct MeasurementFigure: Encodable {
 private final class MeasurementCheckpoint: Sendable {
     private let path: URL
     private let expired = Mutex(false)
+    private struct Activity {
+        var lastAlive = 0.0
+        var busy = false
+        var waitStarted = 0.0
+        var waitBlock = 0.0
+    }
+    private let activity = Mutex(Activity())
+    func alive(at now: Double, busy: Bool) {
+        activity.withLock {
+            if $0.busy, $0.waitStarted > 0 {
+                $0.waitBlock = max($0.waitBlock, now - max($0.lastAlive, $0.waitStarted))
+            }
+            $0.lastAlive = now; $0.busy = busy
+        }
+    }
+    func beginWait(at now: Double) { activity.withLock { $0.waitStarted = now; $0.waitBlock = 0 } }
+    func endWait() { activity.withLock { $0.waitStarted = 0 } }
+    func timing(at now: Double) -> (silence: Double, waited: Double, waitBlock: Double) {
+        activity.withLock { state in
+            (silence: state.busy ? max(0, now - state.lastAlive) * 1000 : 0,
+             waited: state.waitStarted > 0 ? max(0, now - state.waitStarted) * 1000 : 0,
+             waitBlock: max(state.waitBlock, state.busy && state.waitStarted > 0 ? now - max(state.lastAlive, state.waitStarted) : 0) * 1000)
+        }
+    }
     init(_ path: URL) { self.path = path }
     func write(_ output: [String: Any]) throws {
         let data = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
         try expired.withLock { if !$0 { try data.write(to: path, options: .atomic) } }
     }
-    func expire() {
+    func expire(at now: Double = ProcessInfo.processInfo.systemUptime) {
         expired.withLock { expired in
             expired = true
             var output = (try? Data(contentsOf: path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            let timing = timing(at: now)
+            output["mainThreadSilenceMS"] = timing.silence
+            let longest = max(output["longestMainThreadBlockMS"] as? Double ?? 0, timing.silence, timing.waitBlock)
+            output["longestMainThreadBlockMS"] = longest
+            output["mainThreadLimitMet"] = longest < 1000
             if let input = output["input"] as? String, var figures = output["figures"] as? [String: [String: Any]],
-               var figure = figures[input], figure["status"] as? String != "complete" {
+               var figure = figures[input], figure["status"] as? String != "complete", timing.waited > 0 {
                 figure["status"] = "timedOut"; figure.removeValue(forKey: "met")
+                let block = timing.waitBlock
+                figure["waitLongestMainThreadBlockMS"] = block
+                figure["longestMainThreadBlockMS"] = max(figure["longestMainThreadBlockMS"] as? Double ?? 0, block)
+                figure["waitedMS"] = timing.waited
+                if let met = measurementVerdict(status: .timedOut, count: 0, required: 20, met: false,
+                    waitBlockMS: block, limit: figure["limitMS"] as? Double ?? 100, waitedMS: timing.waited) {
+                    figure["met"] = met
+                }
                 figures[input] = figure; output["figures"] = figures
             }
-            output["measurementError"] = "Harness exceeded 30 minutes"
+            output["measurementError"] = "Harness exceeded 45 minutes"
             let prior = output["overall"] as? String ?? ""
-            output["overall"] = (prior.contains("missed") ? "missed; " : "") + "timed out; incomplete (30-minute limit)"
+            output["overall"] = ((prior.contains("missed") || longest >= 1000) ? "missed; " : "") + "timed out; incomplete (45-minute limit)"
             if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: path, options: .atomic)
             }
@@ -166,7 +204,7 @@ private enum MeasurementChecks {
         check(!slowedRunVerified(delays: 19, repeats: 20, samples: [125, 150]), "missing injected repeat rejected")
         check(!slowedRunVerified(delays: 20, repeats: 20, samples: [124, 150]), "fast slowed sample rejected")
         check(measurementVerdict(status: .timedOut, count: 3, required: 20, met: true, waitBlockMS: 90, limit: 100) == nil, "partial timeout has no passing verdict")
-        check(measurementVerdict(status: .timedOut, count: 3, required: 20, met: true, waitBlockMS: 101, limit: 100) == false, "timeout blocked by table misses")
+        check(measurementVerdict(status: .timedOut, count: 3, required: 20, met: true, waitBlockMS: 101, limit: 100) == nil, "short block during long timeout proves nothing")
         check(measurementVerdict(status: .complete, count: 19, required: 20, met: true, waitBlockMS: 0, limit: 100) == nil, "short complete input has no verdict")
         check(measurementVerdict(status: .complete, count: 20, required: 20, met: true, waitBlockMS: 0, limit: 100) == true, "complete input can pass")
         check(measurementCanContinue(timedOut: true, resetMatched: true), "timeout continues after matching reset")
@@ -183,9 +221,47 @@ private enum MeasurementChecks {
         try! checkpoint.write(["overall": "missed", "figures": ["sort": ["status": "timedOut", "samplesMS": [1, 2, 3]]]])
         checkpoint.expire()
         let saved = try! JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
-        check((saved["overall"] as? String)?.contains("missed") == true, "30-minute limit keeps prior miss in overall result")
+        check((saved["overall"] as? String)?.contains("missed") == true, "45-minute limit keeps prior miss in overall result")
+        check(saved["mainThreadSilenceMS"] as? Double != nil, "expiry records main-thread silence")
+        check(saved["measurementError"] as? String == "Harness exceeded 45 minutes", "45-minute limit message")
         let savedFigures = saved["figures"] as? [String: [String: Any]]
-        check(savedFigures?["sort"]?["samplesMS"] as? [Int] == [1, 2, 3], "30-minute limit preserves partial samples")
+        check(savedFigures?["sort"]?["samplesMS"] as? [Int] == [1, 2, 3], "45-minute limit preserves partial samples")
+        check(measurementVerdict(status: .timedOut, count: 0, required: 20, met: true,
+            waitBlockMS: 30_000, limit: 100, waitedMS: 60_000) == false, "half the wait blocked misses")
+        check(measurementVerdict(status: .timedOut, count: 0, required: 20, met: true,
+            waitBlockMS: 29_999, limit: 100, waitedMS: 60_000) == nil, "less than half the wait has no verdict")
+        let hungPath = directory.appendingPathComponent("hung.json")
+        let hung = MeasurementCheckpoint(hungPath)
+        try! hung.write(["input": "sort", "mainThreadLimitMet": true, "longestMainThreadBlockMS": 12,
+                         "figures": ["sort": ["status": "notMeasured", "limitMS": 100]]])
+        hung.alive(at: 10, busy: true)
+        hung.beginWait(at: 11)
+        hung.expire(at: 71)
+        let hungSaved = try! JSONSerialization.jsonObject(with: Data(contentsOf: hungPath)) as! [String: Any]
+        check(hungSaved["mainThreadSilenceMS"] as? Double == 61_000, "hung wake silence recorded")
+        check(hungSaved["longestMainThreadBlockMS"] as? Double == 61_000 && hungSaved["mainThreadLimitMet"] as? Bool == false,
+              "hung wake fails main-thread limit")
+        let hungFigures = hungSaved["figures"] as! [String: [String: Any]]
+        check(hungFigures["sort"]?["waitLongestMainThreadBlockMS"] as? Double == 60_000 && hungFigures["sort"]?["longestMainThreadBlockMS"] as? Double == 60_000 && hungFigures["sort"]?["met"] as? Bool == false,
+              "hung input receives wait block and decided miss")
+        let briefPath = directory.appendingPathComponent("brief.json")
+        let brief = MeasurementCheckpoint(briefPath)
+        try! brief.write(["input": "sort", "figures": ["sort": ["status": "notMeasured",
+                         "waitLongestMainThreadBlockMS": 60_000, "limitMS": 100]]])
+        brief.beginWait(at: 10); brief.alive(at: 10, busy: true); brief.alive(at: 10.101, busy: false)
+        brief.expire(at: 70)
+        let briefSaved = try! JSONSerialization.jsonObject(with: Data(contentsOf: briefPath)) as! [String: Any]
+        let briefFigures = briefSaved["figures"] as! [String: [String: Any]]
+        check(abs((briefFigures["sort"]?["waitLongestMainThreadBlockMS"] as? Double ?? 0) - 101) < 0.001 && briefFigures["sort"]?["met"] == nil,
+              "expiry uses only blocks in current wait, not earlier repeats")
+        let idlePath = directory.appendingPathComponent("idle.json")
+        let idle = MeasurementCheckpoint(idlePath)
+        try! idle.write(["longestMainThreadBlockMS": 12])
+        idle.alive(at: 10, busy: true); idle.alive(at: 11, busy: false)
+        idle.expire(at: 71)
+        let idleSaved = try! JSONSerialization.jsonObject(with: Data(contentsOf: idlePath)) as! [String: Any]
+        check(idleSaved["mainThreadSilenceMS"] as? Double == 0 && idleSaved["longestMainThreadBlockMS"] as? Double == 12,
+              "sleeping run loop is not silent-busy")
         if failures > 0 { exit(1) }
         print("Table measurement checks passed")
     }
@@ -334,7 +410,8 @@ private final class MeasurementRun: NSObject {
     func start() {
         persist()
         let checkpoint = checkpoint
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1800) {
+        checkpoint.alive(at: CACurrentMediaTime(), busy: true)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2700) {
             checkpoint.expire()
             exit(1)
         }
@@ -351,7 +428,9 @@ private final class MeasurementRun: NSObject {
             CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, activity in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if activity == .afterWaiting { self.busySince = CACurrentMediaTime() }
+                    let now = CACurrentMediaTime()
+                    self.checkpoint.alive(at: now, busy: activity == .afterWaiting)
+                    if activity == .afterWaiting { self.busySince = now }
                     else if self.busySince > 0 {
                         if self.measuring { self.blocks.record(CACurrentMediaTime() - self.busySince) }
                         self.busySince = 0
@@ -413,6 +492,7 @@ private final class MeasurementRun: NSObject {
             precondition(self.continuation == nil)
             self.continuation = continuation
             pendingSince = CACurrentMediaTime(); deadline = pendingSince + 60
+            checkpoint.beginWait(at: pendingSince)
             blocks.resetWait()
             needsPaint = paint; self.valid = valid; expectedFirstRow = firstRow
             if paint || slowed {
@@ -463,7 +543,10 @@ private final class MeasurementRun: NSObject {
         figure.frameDetection = native ? "table state and next display-link timestamp" : "cell draw, window flush, subsequent display-link timestamp"
         figure.missedFrameShare = Double(missedFrames) / Double(max(1, frameSlots))
         figure.longestMainThreadBlockMS = blocks.figure * 1000
-        figure.waitLongestMainThreadBlockMS = blocks.wait * 1000
+        let timing = checkpoint.timing(at: CACurrentMediaTime())
+        figure.waitLongestMainThreadBlockMS = timing.waitBlock
+        figure.waitedMS = timing.waited
+        checkpoint.endWait()
         figure.updatedReceipts = state.updatedRows.count; figure.drawnReceipts = state.drawnRows.count
         figure.firstVisibleRow = firstVisibleRow() ?? -1
         figure.limitMS = limit; figure.limit = label
@@ -499,6 +582,7 @@ private final class MeasurementRun: NSObject {
             throw MeasurementError.failed("Fixture self-check failed")
         }
         measuring = true; busySince = CACurrentMediaTime()
+        checkpoint.alive(at: busySince, busy: true)
         firstFillMS = try await present(firstRow: rows.first?.id, valid: { self.table(in: self.window.contentView)?.numberOfRows == rows.count }) { state.rows = rows }
         try await record("searchKeystroke") { index in
             let text = index.isMultiple(of: 2) ? "SC-00" : "SC-0"

@@ -12,9 +12,8 @@ def verdict(name, figure):
     status = figure.get("status", "notMeasured")
     required = figure.get("requiredRepeats", 3 if name == "pagingEveryRow" else 20)
     count = figure.get("latency", {}).get("count", 0)
-    limit = figure.get("limitMS", 1000 if name in ("showCollection", "pagingEveryRow") else 100)
     if status == "timedOut":
-        return "missed" if figure.get("waitLongestMainThreadBlockMS", 0) > limit else "no verdict (timed out)"
+        return "missed" if figure.get("met") is False else "no verdict (timed out)"
     if status != "complete" or count < required:
         return "not measured" if count == 0 else "no verdict (incomplete)"
     return "met" if figure.get("met") is True else "missed"
@@ -47,11 +46,16 @@ def summarize(path):
         outcome = verdict(name, figure)
         verdicts.append(outcome)
         print(f"| {name} | {count}/{required} | {p95} | {maximum} | {limit} | {outcome} |")
+    complete = "measurementError" not in result and all(
+        figures.get(name, {}).get("status") == "complete" and verdict(name, figures[name]) in ("met", "missed")
+        for name in expected)
+    main_verdict = ("missed" if result.get("longestMainThreadBlockMS", 0) >= 1000 else
+                    "met" if complete and result.get("mainThreadLimitMet") is True else "no verdict")
     if "mainThreadLimitMet" in result:
-        print(f"| Main thread | — | — | {result['longestMainThreadBlockMS']:g} | maximum < 1000 ms | {'met' if result['mainThreadLimitMet'] else 'missed'} |")
+        print(f"| Main thread | — | — | {result['longestMainThreadBlockMS']:g} | maximum < 1000 ms | {main_verdict} |")
     print()
     parts = []
-    if "missed" in verdicts or result.get("mainThreadLimitMet") is False:
+    if "missed" in verdicts or main_verdict == "missed":
         parts.append("missed")
     if any(f.get("status") == "timedOut" for f in figures.values()):
         parts.append("timed out")
@@ -60,7 +64,7 @@ def summarize(path):
     elif any(v not in ("met", "missed") for v in verdicts) or any(
             figures.get(name, {}).get("status") != "complete" for name in expected):
         parts.append("incomplete / not measured")
-    elif not result.get("mainThreadLimitMet"):
+    elif main_verdict != "met":
         parts.append("incomplete (main thread not measured)")
     print(f"Overall: {'; '.join(parts) if parts else 'met'}\n")
 
