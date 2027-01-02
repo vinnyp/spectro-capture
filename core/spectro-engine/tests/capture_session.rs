@@ -1897,6 +1897,8 @@ fn one_sample_still_waits_for_explicit_save() {
     let h = Harness::new(1);
     assert!(
         std::process::Command::new("/usr/bin/sqlite3")
+            .arg("-cmd")
+            .arg(".timeout 5000")
             .arg(&h.path)
             .arg("UPDATE collection SET samples_per_row=1")
             .status()
