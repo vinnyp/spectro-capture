@@ -17,7 +17,7 @@ Two lenses, product manager and staff engineer, one round, 2026-12-31. F81 and F
 | 11 | E18 said every reading is kept (engineer) | Minor | Fixed |
 | 12 | Collection Mode UJ9.5-d timed its edits to a moment with no save (engineer) | Minor | Fixed |
 | 13 | Sample places were specified for the capture surface only (both) | Minor | Fixed in R4.28 and R11.15d |
-| 14 | The finish message said "1 swatches" (engineer) | Minor | Fixed in the app |
+| 14 | The finish message said "1 swatches" (engineer) | Minor | Recorded here as fixed, but it was not; fixed in PR 34 |
 | 15 | Every rejected press was announced as "Wait for this scan to finish" (engineer) | Minor | Fixed in the app |
 | 16 | Sleep drops samples with no cue and nothing on screen; "Re-take" is disabled, not rejected, during a scan (engineer) | Minor | Goes in the seam-prototype plan with the discard cue |
 | 17 | No metric shows how long a complete set waits or how often samples are re-taken (product) | Minor | Not adopted; revisit with dogfood data |
