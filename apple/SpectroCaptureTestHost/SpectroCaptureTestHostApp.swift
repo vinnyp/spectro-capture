@@ -4,6 +4,13 @@ import SwiftUI
 import SystemSeamsTesting
 
 @main
+enum SpectroCaptureTestHostMain {
+    @MainActor static func main() {
+        TableMeasurement.runIfRequested()
+        SpectroCaptureTestHostApp.main()
+    }
+}
+
 struct SpectroCaptureTestHostApp: App {
     @NSApplicationDelegateAdaptor(CaptureAppDelegate.self) private var delegate
     private let version: SeamVersion
