@@ -5,11 +5,24 @@ import SwiftUI
 @MainActor @Observable final class CaptureFocus {
     weak var target: CaptureKeyTarget.Probe?
     var focused = false
+    @ObservationIgnored private var wanted = false
     func focusCapture() {
+        wanted = true
         // macOS 15 drops focus requested before the focusable view has been drawn.
-        Task { [weak self] in
-            guard let target = self?.target else { return }
-            target.window?.makeFirstResponder(target)
+        Task { [weak self] in self?.meetRequest() }
+    }
+    /// A request made before the view is in a window waits for it instead of being lost.
+    func meetRequest() {
+        guard wanted, let target, let window = target.window else { return }
+        wanted = false
+        window.makeFirstResponder(target)
+    }
+    /// Not every macOS version gives a SwiftUI table the focus when it is clicked.
+    func focusTable(_ table: NSTableView) {
+        wanted = false
+        Task { [weak table] in
+            guard let table, let window = table.window, window.firstResponder !== table else { return }
+            window.makeFirstResponder(table)
         }
     }
 }
@@ -34,6 +47,10 @@ struct CaptureKeyTarget: NSViewRepresentable {
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override var acceptsFirstResponder: Bool { true }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { Task { [weak self] in self?.focus.meetRequest() } }
+        }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func becomeFirstResponder() -> Bool {
             focus.focused = true; model.captureFocusChanged(true); return true
@@ -89,7 +106,7 @@ struct CaptureKeys: NSViewRepresentable {
                         if self.model.state.isCapturing, let target = self.focus.target,
                            target.bounds.contains(target.convert(event.locationInWindow, from: nil)) {
                             self.focus.focusCapture()
-                        }
+                        } else if let table = Self.swatchTable(under: event) { self.focus.focusTable(table) }
                         return
                     }
                     guard let key = CaptureKeyTarget.Probe.shortcut(event) else { return }
@@ -99,6 +116,15 @@ struct CaptureKeys: NSViewRepresentable {
                 }
                 return event
             }
+        }
+        private static func swatchTable(under event: NSEvent) -> NSTableView? {
+            var view = event.window?.contentView?.hitTest(event.locationInWindow)
+            while let current = view {
+                if current is NSTableHeaderView { return nil }
+                if let table = current as? NSTableView { return table.tableColumns.count == 7 ? table : nil }
+                view = current.superview
+            }
+            return nil
         }
         func stop() { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
     }

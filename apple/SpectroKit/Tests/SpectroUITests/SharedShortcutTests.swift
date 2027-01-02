@@ -207,6 +207,38 @@ extension CaptureKeyboardViewTests {
     }
 }
 
+extension CaptureKeyboardViewTests {
+    /// The test window is never active, so AppKit ignores the click and only the app's own handling shows.
+    @Test(arguments: [SeamVersion.liveCollection, .takeover]) func clickingARowGivesTheTableTheFocus(_ version: SeamVersion) async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        if version == .liveCollection { f.capturing() }
+        let host = ViewWindow(CaptureRootView(model: f.model, version: version), keyWindow: true)
+        defer { host.close() }; await host.settleAsync()
+        let table = try #require(host.views(NSTableView.self).first { $0.tableColumns.count == 7 })
+        #expect(host.window.firstResponder !== table)
+        let row = table.convert(table.rect(ofRow: 1), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: row.minX + 200, y: row.midY),
+                modifierFlags: [], timestamp: 0, windowNumber: host.window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            NSApplication.shared.sendEvent(event)
+        }
+        await host.settleAsync()
+        #expect(host.window.firstResponder === table)
+    }
+
+    @Test func aFocusRequestWaitsForTheViewToReachItsWindow() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let focus = CaptureFocus(), view = CaptureKeyTarget.Probe(model: f.model, focus: focus)
+        focus.target = view
+        focus.focusCapture(); try await Task.sleep(for: .milliseconds(20))
+        #expect(!focus.focused)
+        let host = ViewWindow(Text("Empty"), keyWindow: true); defer { host.close() }
+        host.host.addSubview(view); await host.settleAsync()
+        #expect(focus.focused && host.window.firstResponder === view)
+    }
+}
+
 extension SharedShortcutTests {
     @Test func pausedReviewReturnStillReachesEngineWithoutCurrentRow() {
         let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()

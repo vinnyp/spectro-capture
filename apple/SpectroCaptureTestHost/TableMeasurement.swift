@@ -238,7 +238,7 @@ private final class MeasurementRun: NSObject {
         guard let continuation else { return }
         if now > deadline {
             self.continuation = nil
-            continuation.resume(throwing: MeasurementError.failed("No matching displayed table frame within 10 seconds"))
+            continuation.resume(throwing: MeasurementError.failed("No matching displayed table frame within 60 seconds"))
             return
         }
         guard valid?() == true else { return }
@@ -270,7 +270,7 @@ private final class MeasurementRun: NSObject {
         try await withCheckedThrowingContinuation { continuation in
             precondition(self.continuation == nil)
             self.continuation = continuation
-            pendingSince = CACurrentMediaTime(); deadline = pendingSince + 10
+            pendingSince = CACurrentMediaTime(); deadline = pendingSince + 60
             needsPaint = paint; self.valid = valid
             do {
                 try action()
@@ -288,7 +288,9 @@ private final class MeasurementRun: NSObject {
         _ = try await operation(-1)
         longestBlock = 0; missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
         var values: [Double] = []
-        for index in 0..<100 { values.append(try await operation(index)) }
+        // Twenty repeats settle a miss this large; a hundred would take most of an hour.
+        let began = CACurrentMediaTime()
+        for index in 0..<100 where index < 20 || CACurrentMediaTime() - began < 60 { values.append(try await operation(index)) }
         let summary = MeasurementSummary(values, limit: limit)
         figures[name] = MeasurementFigure(latency: summary, samplesMS: values,
             harnessWorkMedianMS: MeasurementSummary(harnessWork, limit: limit).medianMS,

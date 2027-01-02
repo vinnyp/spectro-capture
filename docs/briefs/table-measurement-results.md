@@ -10,7 +10,7 @@ The fixture contains 10,000 invented swatches. Each has 20 additional columns of
 
 The table reuses the public `ColorChip`, `RowStateLabel` and design tokens. The app's composite row cells and `CaptureSwatchTable` are private to SpectroUI. The harness reproduces their remaining text columns in the test host; it does not measure the production table's following or selection logic. A small drawing receipt behind the code cell identifies a rendered generation.
 
-Each input has one warm-up followed by 100 measured repeats. Paging is not an input: after one warm-up pass, three passes each show every row and wait for a display boundary at each visible page. That gives about a thousand pages to count missed frames over. Elapsed runtime is included in JSON.
+Each input has one warm-up followed by 100 measured repeats, or at least 20 when a minute has passed. JSON gives the count. Paging is not an input: after one warm-up pass, three passes each show every row and wait for a display boundary at each visible page. That gives about a thousand pages to count missed frames over. Elapsed runtime is included in JSON.
 
 The search, filter and sort times include the harness's own work on the 10,000 rows. JSON reports the median of that work separately, so it can be told apart from the table's.
 
