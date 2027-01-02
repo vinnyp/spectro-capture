@@ -88,6 +88,8 @@ import SpectroCore
         recorder.append(kind: "run_started")
         recorder.flush()
         #expect(writes.count == 1)
+        // The file keeps one time format, with milliseconds.
+        #expect(writes[0].1[0].recordedAt.wholeMatch(of: /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/) != nil)
         recorder.append(kind: "move", action: "selection")
         recorder.answered(number: writes[0].0, refusal: .store)
         #expect(recorder.entries.count == 2)

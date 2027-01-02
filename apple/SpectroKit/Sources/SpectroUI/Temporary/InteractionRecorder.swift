@@ -32,7 +32,7 @@ import SpectroCore
         let duration = origin.duration(to: instant).components
         entries.append(Interaction(sessionId: session,
             elapsedMs: duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000,
-            recordedAt: (press?.recordedAt ?? Date()).ISO8601Format(), version: version.rawValue,
+            recordedAt: (press?.recordedAt ?? Date()).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)), version: version.rawValue,
             step: (press?.step ?? step).map(Int64.init), kind: kind, action: action,
             input: press?.input, surface: press?.surface ?? surface,
             outcome: press.map { $0.ignored ? "ignored" : $0.rejection == nil ? "accepted" : "rejected" },

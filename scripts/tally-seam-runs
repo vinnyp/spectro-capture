@@ -131,26 +131,30 @@ def read_runs(filename):
 def saved_swatches(filename):
     with read_file(filename) as conn:
         items = {}
-        for row in conn.execute("SELECT id,code,state FROM item ORDER BY code"):
+        for row in conn.execute("SELECT id,code,state,settled FROM item ORDER BY code"):
             code = row["code"]
             if code in items:
                 raise ValueError(f"duplicate swatch code: {code}")
             causes = [r[0] for r in conn.execute(
                 "SELECT cause FROM attempt WHERE item_id=? AND outcome='set_aside' ORDER BY cause", (row["id"],))]
             readings = conn.execute("SELECT count(*) FROM reading WHERE item_id=?", (row["id"],)).fetchone()[0]
-            items[code] = dict(state=row["state"], causes=causes, readings=readings)
+            items[code] = dict(state=row["state"], settled=row["settled"], causes=causes, readings=readings)
         return items
 
 
 def compare(a, b):
     try:
+        if Path(a).resolve() == Path(b).resolve():
+            raise ValueError("the same file was given twice")
         left, right = saved_swatches(a), saved_swatches(b)
+        if not left or not right:
+            raise ValueError("a file has no swatches to compare")
         differences = []
         for code in sorted(left.keys() | right.keys()):
             if code not in left or code not in right:
                 differences.append(dict(code=code, field="swatch", a=left.get(code), b=right.get(code)))
             else:
-                for field in ("state", "causes", "readings"):
+                for field in ("state", "settled", "causes", "readings"):
                     if left[code][field] != right[code][field]:
                         differences.append(dict(code=code, field=field, a=left[code][field], b=right[code][field]))
         return dict(a=a, b=b, match=not differences, differences=differences)

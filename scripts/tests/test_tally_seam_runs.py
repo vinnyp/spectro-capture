@@ -182,8 +182,8 @@ class TallyTests(unittest.TestCase):
 
     def compare_fixture(self, path, state="captured", cause="flagged_damaged", count=1, offset=0):
         with sqlite3.connect(path) as conn:
-            conn.executescript("CREATE TABLE item(id INTEGER PRIMARY KEY,code TEXT,state TEXT); CREATE TABLE attempt(item_id INTEGER,outcome TEXT,cause TEXT); CREATE TABLE reading(item_id INTEGER);")
-            conn.execute("INSERT INTO item VALUES(?, 'SC-001', ?)", (1 + offset, state))
+            conn.executescript("CREATE TABLE item(id INTEGER PRIMARY KEY,code TEXT,state TEXT,settled INTEGER); CREATE TABLE attempt(item_id INTEGER,outcome TEXT,cause TEXT); CREATE TABLE reading(item_id INTEGER);")
+            conn.execute("INSERT INTO item VALUES(?, 'SC-001', ?, 0)", (1 + offset, state))
             conn.execute("INSERT INTO attempt VALUES(?, 'set_aside', ?)", (1 + offset, cause))
             conn.executemany("INSERT INTO reading VALUES(?)", [(1 + offset,)] * count)
 
@@ -193,13 +193,23 @@ class TallyTests(unittest.TestCase):
         self.compare_fixture(b, offset=10)
         self.assertTrue(self.tally("--compare", a, b)["comparison"]["match"])
         with sqlite3.connect(b) as conn:
-            conn.execute("UPDATE item SET state='set_aside'")
+            conn.execute("UPDATE item SET state='set_aside',settled=1")
             conn.execute("UPDATE attempt SET cause='skipped_mid_set'")
             conn.execute("INSERT INTO reading VALUES(11)")
         data = self.tally("--compare", a, b, ok=False)
         differences = data["comparison"]["differences"]
-        self.assertEqual({d["field"] for d in differences}, {"state", "causes", "readings"})
+        self.assertEqual({d["field"] for d in differences}, {"state", "settled", "causes", "readings"})
         self.assertTrue(all(d["code"] == "SC-001" for d in differences))
+
+    def test_compare_never_matches_an_empty_or_repeated_file(self):
+        a, b = self.directory / "empty-a", self.directory / "empty-b"
+        self.compare_fixture(a)
+        self.assertFalse(self.tally("--compare", a, a, ok=False)["comparison"]["match"])
+        self.compare_fixture(b)
+        for path in (a, b):
+            with sqlite3.connect(path) as conn:
+                conn.execute("DELETE FROM item")
+        self.assertFalse(self.tally("--compare", a, b, ok=False)["comparison"]["match"])
 
     def test_text_and_json_report_the_same_run_figures(self):
         path = self.directory / "text"
