@@ -3,6 +3,44 @@ import SpectroCore
 
 // Slice 6 and slice 10 replace this wording with the complete recovery flows.
 public enum TemporaryCopy {
+    public static let lockout = "Wait a moment before pressing again."
+    public static let showCollection = "Show the collection"
+    public static let backToScanning = "Back to scanning"
+    public static let setAsideSwatches = "Set-aside swatches"
+    public static let leaveReview = "Leave the set-aside swatches"
+    public static let answerFirst = "Answer the question on screen first."
+    public static let unavailable = "That action isn't available here."
+    public static let captureFocusRequired = "Choose the scanning area to use capture shortcuts."
+    public static let resumed = "Scanning resumed."
+    public static let review = "Review the set-aside swatches."
+    public static let ended = "Session ended"
+    public static let skip = "Skip"
+    public static let flag = "Flag"
+    public static let pause = "Pause"
+    public static func cause(_ cause: SetAsideCause) -> String {
+        switch cause {
+        case .skippedMidSet: "Skipped mid-set"
+        case .flaggedDamaged: "Flagged as missing or damaged"
+        case .flaggedAfterCapture: "Flagged after capture"
+        }
+    }
+    public static func endedSummary(captured: Int64, setAside: Int, pending: Int, elapsed: String) -> String {
+        "\(captured) scanned, \(setAside) set aside, \(pending) waiting. Time scanning: \(elapsed). What you've saved stays saved."
+    }
+    public static func leaveOne(_ code: String) -> CaptureNotice {
+        CaptureNotice(id: "Capture.E27", headline: "Leave \(code) set aside?",
+            body: "It stays in your collection, marked, with everything already kept on it. The app won't send you back to it and it won't hold up finishing — you can scan it again whenever you like, from your collection or from the set-aside swatches.", actions: ["Leave it set aside", "Try again"])
+    }
+    public static func leaveAll(_ count: Int, dropped: UInt8, code: String?) -> CaptureNotice {
+        var body = count == 1 ? "It stays in your collection and in this list, marked, with everything already kept on it." : "They stay in your collection and in this list, marked, with everything already kept on them."
+        if dropped > 0, let code {
+            body += dropped == 1
+                ? " The 1 sample you'd just taken on \(code) is let go; it goes back to its first sample."
+                : " The \(dropped) samples you'd just taken on \(code) are let go; it goes back to its first sample."
+        }
+        body += " That settles everything still outstanding — there's nothing here waiting on you any more — and where that was the last thing waiting in the session you're capturing in, it finishes it. If that finishes a run you'd left part-way, you'll see its summary on your collection."
+        return CaptureNotice(id: "Capture.E39", headline: count == 1 ? "Leave the remaining 1 swatch set aside?" : "Leave the remaining \(count) swatches set aside?", body: body, actions: ["Leave them all set aside", "Go back"])
+    }
     public static let fatal = "SpectroCapture must be reopened before you can continue."
     public static let opening = "Opening your file"
     public static let saving = "Saving"
@@ -14,6 +52,7 @@ public enum TemporaryCopy {
     public static let storageLow = "Disk space is getting low on the drive holding your collection."
     public static func rejected(_ reason: Rejection) -> String {
         switch reason {
+        case .paused: "The trigger is off while you're paused. Resume to scan."
         case .scanInFlight: "Wait for this scan to finish."
         case .saving: "Wait for this swatch to save."
         case .setWaiting: "Check the samples, then save and continue."

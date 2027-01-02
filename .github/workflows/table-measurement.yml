@@ -1,0 +1,97 @@
+name: table-measurement
+
+on:
+  pull_request:
+    paths:
+      - apple/SpectroCaptureTestHost/**
+      - apple/SpectroKit/Sources/SpectroUI/**
+      - apple/SpectroCapture.xcodeproj/**
+      - .github/workflows/table-measurement.yml
+      - scripts/summarize-table-measurement
+      - scripts/tests/test_summarize_table_measurement.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: table-measurement-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/build-core test-controls
+      - name: Check fixture and statistics
+        run: |
+          swiftc -O -D TABLE_MEASUREMENT_CHECKS -parse-as-library apple/SpectroCaptureTestHost/TableMeasurement.swift -o "$RUNNER_TEMP/table-checks"
+          "$RUNNER_TEMP/table-checks"
+      - run: xcodebuild -project apple/SpectroCapture.xcodeproj -scheme SpectroCaptureTestHost -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/DerivedData" build
+      - name: Package the isolated test host
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/SpectroCaptureTestHost.app"
+          scripts/check-vendor-symbols "$app"
+          tar -czf "$RUNNER_TEMP/table-host.tgz" -C "$RUNNER_TEMP/DerivedData/Build/Products/Release" SpectroCaptureTestHost.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: table-host
+          path: ${{ runner.temp }}/table-host.tgz
+          retention-days: 2
+
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    # Two harness runs, each with its own 45-minute limit.
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: table-host
+          path: ${{ runner.temp }}
+      - run: tar -xzf "$RUNNER_TEMP/table-host.tgz" -C "$RUNNER_TEMP"
+      - name: Measure the table
+        run: |
+          mkdir "$RUNNER_TEMP/table-normal"
+          status=0
+          SPECTRO_TABLE_MEASUREMENT="$RUNNER_TEMP/table-normal" "$RUNNER_TEMP/SpectroCaptureTestHost.app/Contents/MacOS/SpectroCaptureTestHost" || status=$?
+          # An input too slow to finish is a result; an input with no verdict is not.
+          python3 - "$status" <<'PY'
+          import json, os, pathlib, sys
+          result = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'table-normal/table-measurement.json').read_text())
+          figures = result['figures']
+          unsettled = [name for name in result['expectedInputs']
+                       if figures.get(name, {}).get('status') != 'complete'
+                       and not (figures.get(name, {}).get('status') == 'timedOut' and figures[name].get('met') is False)]
+          timed_out = any(figure.get('status') == 'timedOut' for figure in figures.values())
+          assert result['expectedInputs'] and not unsettled, f'no verdict for {unsettled}'
+          assert result.get('resetFailed') is False, 'a reset failed'
+          assert 'measurementError' not in result and 'elapsedSeconds' in result, 'the run did not finish'
+          assert sys.argv[1] in ('0', '1'), f'the harness exited {sys.argv[1]}'
+          assert sys.argv[1] == '0' or timed_out, f'the harness exited {sys.argv[1]} without a timeout'
+          PY
+      - name: Prove deliberately slow rendering reports misses
+        run: |
+          mkdir "$RUNNER_TEMP/table-slow"
+          SPECTRO_TABLE_MEASUREMENT="$RUNNER_TEMP/table-slow" SPECTRO_TABLE_SLOW=1 "$RUNNER_TEMP/SpectroCaptureTestHost.app/Contents/MacOS/SpectroCaptureTestHost"
+          python3 - <<'PY'
+          import json, os, pathlib
+          result = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'table-slow/table-measurement.json').read_text())
+          assert result['slowed'] and any(figure.get('met') is False for figure in result['figures'].values())
+          PY
+      - name: Summarize complete or partial figures
+        if: always()
+        run: python3 scripts/summarize-table-measurement "$RUNNER_TEMP"/table-*/table-measurement.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: table-measurement-${{ matrix.os }}
+          path: ${{ runner.temp }}/table-*/table-measurement.json
+          if-no-files-found: error

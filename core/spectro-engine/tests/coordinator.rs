@@ -191,7 +191,11 @@ impl Harness {
                 .recv_timeout(GUARD)
                 .expect("coordinator/event delivery hung");
             match event {
-                EngineEvent::PreflightReport { .. }
+                EngineEvent::CommandAnswered { .. }
+                | EngineEvent::CaptureStateChanged { .. }
+                | EngineEvent::ReviewListChanged { .. }
+                | EngineEvent::SessionSummary { .. }
+                | EngineEvent::PreflightReport { .. }
                 | EngineEvent::CaptureStarted { .. }
                 | EngineEvent::SampleAccepted { .. }
                 | EngineEvent::SamplesDiscarded { .. }
@@ -243,7 +247,7 @@ impl Harness {
         let c = self.connect();
         self.start().unwrap();
         assert!(matches!(self.next(), EngineEvent::SessionStarted { .. }));
-        self.engine.trigger().unwrap();
+        self.engine.trigger(1, number()).unwrap();
         let EngineEvent::TriggerAccepted { operation, .. } = self.next() else {
             panic!("accepted")
         };
@@ -262,7 +266,7 @@ fn silent_measurement_rejects_trigger_without_queueing() {
     let h = Harness::new();
     h.scan();
     for _ in 0..5 {
-        h.engine.trigger().unwrap();
+        h.engine.trigger(1, number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -301,7 +305,7 @@ fn user_connect_takes_over_background_at_deadline() {
     assert!(matches!(h.next(), EngineEvent::ConnectSuperseded { .. }));
     h.clock
         .advance(CONNECT_TAKEOVER_DEADLINE - Duration::from_nanos(1));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerRejected { .. }));
     h.clock.advance(Duration::from_nanos(1));
     let EngineEvent::Connecting {
@@ -329,7 +333,7 @@ fn disconnect_halts_silent_session_and_drops_operation() {
         }
     );
     assert!(matches!(h.next(), EngineEvent::Disconnected));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -342,7 +346,7 @@ fn liveness_halts_exactly_at_limit() {
     let h = Harness::new();
     h.scan();
     h.clock.advance(LIVENESS_TIMEOUT - Duration::from_nanos(1));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -361,7 +365,7 @@ fn liveness_halts_exactly_at_limit() {
 fn old_result_changes_nothing() {
     let h = Harness::new();
     let (c, o) = h.scan();
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     h.fake.emit(
         c,
@@ -383,7 +387,7 @@ fn old_result_changes_nothing() {
             operation: Some(o)
         }
     );
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -399,10 +403,10 @@ fn blocked_measure_call_still_rejects_disconnects_and_shuts_down_twice() {
     h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
     h.fake.wait_call("measure");
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -420,7 +424,7 @@ fn blocked_measure_call_still_rejects_disconnects_and_shuts_down_twice() {
     h.engine.shutdown().unwrap();
     assert_eq!(h.next(), EngineEvent::Shutdown);
     h.engine.shutdown().unwrap();
-    assert_eq!(h.engine.trigger(), Err(EngineError::Shutdown));
+    assert_eq!(h.engine.trigger(1, number()), Err(EngineError::Shutdown));
 }
 #[test]
 fn blocked_connect_takes_over_and_second_user_selects_latest_target() {
@@ -506,7 +510,7 @@ fn session_binding_survives_halt_and_end_releases_it_ids_increase() {
             error: ConnectionFailure::SessionDeviceMismatch
         }
     );
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     h.next();
     h.engine
         .connect(DeviceId("different".into()), Initiator::User)
@@ -527,11 +531,11 @@ fn session_binding_survives_halt_and_end_releases_it_ids_increase() {
 fn ordered_events_are_not_dropped_and_stale_deadlines_do_not_halt_new_scan() {
     let h = Harness::new();
     let (c, o) = h.scan();
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     h.start().unwrap();
     h.next();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     let EngineEvent::TriggerAccepted { operation: new, .. } = h.next() else {
         panic!()
     };
@@ -540,7 +544,7 @@ fn ordered_events_are_not_dropped_and_stale_deadlines_do_not_halt_new_scan() {
         .emit(c, Some(o), EventKind::Failed(DeviceError::LowBattery));
     assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
     for _ in 0..100 {
-        h.engine.trigger().unwrap();
+        h.engine.trigger(1, number()).unwrap();
     }
     for _ in 0..100 {
         assert_eq!(
@@ -630,9 +634,18 @@ fn coordinator_panic_is_reported_and_commands_fail_closed() {
         EngineEvent::CaptureStarted { .. }
     ));
     rx.recv_timeout(GUARD).unwrap();
-    engine.trigger().unwrap();
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), EngineEvent::Fatal);
-    assert_eq!(engine.trigger(), Err(EngineError::Fatal));
+    engine.trigger(1, number()).unwrap();
+    let event = loop {
+        let e = rx.recv_timeout(GUARD).unwrap();
+        if !matches!(
+            e,
+            EngineEvent::CaptureStateChanged { .. } | EngineEvent::ReviewListChanged { .. }
+        ) {
+            break e;
+        }
+    };
+    assert_eq!(event, EngineEvent::Fatal);
+    assert_eq!(engine.trigger(1, number()), Err(EngineError::Fatal));
     assert_eq!(engine.shutdown(), Err(EngineError::Fatal));
 }
 
@@ -650,7 +663,7 @@ fn failed_cancellation_waits_for_takeover_deadline() {
         .unwrap();
     h.next();
     assert!(matches!(h.next(), EngineEvent::StaleResult { .. }));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerRejected { .. }));
     h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
     assert!(matches!(h.next(), EngineEvent::Connecting { .. }));
@@ -682,7 +695,7 @@ fn reconnect_cannot_substitute_a_different_identity_for_bound_session() {
             error: ConnectionFailure::SessionDeviceMismatch
         }
     );
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -714,10 +727,10 @@ fn rust_device_call_panic_is_fatal_rather_than_a_silent_worker_exit() {
     h.start().unwrap();
     h.next();
     h.fake.panic_measure.store(true, Ordering::Release);
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
     assert_eq!(h.next(), EngineEvent::Fatal);
-    assert_eq!(h.engine.trigger(), Err(EngineError::Fatal));
+    assert_eq!(h.engine.trigger(1, number()), Err(EngineError::Fatal));
 }
 
 #[test]
@@ -759,7 +772,7 @@ fn reconnect_waits_for_disconnect_call_to_return() {
     h.engine
         .connect(DeviceId("a".into()), Initiator::User)
         .unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -909,7 +922,7 @@ fn shutdown_cleanup_runs_after_an_outstanding_call_returns() {
     h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     h.next();
     h.fake.wait_call("measure");
     h.engine.shutdown().unwrap();
@@ -936,7 +949,7 @@ fn disconnect_drops_pending_takeover_but_releases_old_device() {
     assert_eq!(h.next(), EngineEvent::Disconnected);
     h.fake.wait_call("disconnect");
     h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1034,12 +1047,12 @@ fn measured(h: &Harness, c: ConnectionId, o: OperationId) {
 fn ended_sessions_result_cannot_consume_later_scan() {
     let h = Harness::new();
     let (c, old) = h.scan();
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     assert_eq!(h.fake.wait_call("cancel"), (c, old));
     h.start().unwrap();
     h.next();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
         panic!()
     };
@@ -1051,7 +1064,7 @@ fn ended_sessions_result_cannot_consume_later_scan() {
             operation: Some(old)
         }
     );
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1083,7 +1096,7 @@ fn late_measurements_after_halt_and_disconnect_are_stale() {
                 operation: Some(o)
             }
         );
-        h.engine.trigger().unwrap();
+        h.engine.trigger(1, number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -1099,10 +1112,10 @@ fn earlier_scan_deadline_does_not_halt_later_scan() {
     h.clock.advance(Duration::from_secs(1));
     measured(&h, c, old);
     h.next();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
     h.clock.advance(LIVENESS_TIMEOUT - Duration::from_secs(1));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1124,7 +1137,7 @@ fn user_disconnect_escapes_hung_measurement_at_deadline() {
     h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     h.next();
     h.fake.wait_call("measure");
     h.engine.disconnect().unwrap();
@@ -1265,7 +1278,7 @@ fn release_errors_are_named_except_already_released() {
                 }
             );
         }
-        h.engine.trigger().unwrap();
+        h.engine.trigger(1, number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -1294,7 +1307,7 @@ fn old_takeover_timer_cannot_start_new_pending_connect_early() {
     h.engine
         .connect(DeviceId("latest".into()), Initiator::User)
         .unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1302,7 +1315,7 @@ fn old_takeover_timer_cannot_start_new_pending_connect_early() {
         }
     );
     h.clock.advance(Duration::from_secs(1));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1335,7 +1348,7 @@ fn completed_release_is_not_retried_during_later_hung_scan() {
     h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     h.next();
     h.fake.wait_call("measure");
     h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
@@ -1367,7 +1380,7 @@ fn release_deadline_leaves_pending_connect_to_its_own_deadline() {
     h.start().unwrap();
     h.next();
     *h.fake.blocked.lock().unwrap() = true;
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     h.next();
     h.fake.wait_call("measure");
     h.engine.disconnect().unwrap();
@@ -1377,7 +1390,7 @@ fn release_deadline_leaves_pending_connect_to_its_own_deadline() {
     h.engine
         .connect(DeviceId("requested".into()), Initiator::User)
         .unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1385,7 +1398,7 @@ fn release_deadline_leaves_pending_connect_to_its_own_deadline() {
         }
     );
     h.clock.advance(Duration::from_secs(1));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1442,7 +1455,7 @@ fn release_deadline_at_the_thread_limit_keeps_the_live_connection_usable() {
     h.clock.advance(CONNECT_TAKEOVER_DEADLINE);
     h.start().unwrap();
     assert!(matches!(h.next(), EngineEvent::SessionStarted { .. }));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     assert!(matches!(h.next(), EngineEvent::TriggerAccepted { .. }));
 }
 
@@ -1452,7 +1465,7 @@ fn scan_result_after_sleep_is_stale_and_next_set_restarts() {
     let (c, o) = h.scan();
     measured(&h, c, o);
     assert!(matches!(h.next(), EngineEvent::Measurement { .. }));
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
         panic!()
     };
@@ -1465,7 +1478,7 @@ fn scan_result_after_sleep_is_stale_and_next_set_restarts() {
             operation: Some(operation)
         }
     );
-    h.engine.trigger().unwrap();
+    h.engine.trigger(1, number()).unwrap();
     let EngineEvent::TriggerAccepted { operation, .. } = h.next() else {
         panic!()
     };
@@ -1516,4 +1529,9 @@ fn quit_cancels_scan_and_late_uncancellable_result_cannot_write() {
         reader.open_session(1).unwrap().unwrap().status,
         spectro_catalog::SessionStatus::Interrupted
     );
+}
+
+fn number() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

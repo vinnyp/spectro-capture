@@ -8,7 +8,8 @@ final class LaunchTests: XCTestCase {
     @MainActor private func fixture() throws -> (XCUIApplication, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("spectro-ui-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        addTeardownBlock {
+        addTeardownBlock { @MainActor in
+            self.attachFocusLog(folder)
             UserDefaults.standard.removePersistentDomain(forName: "org.spectrocapture.testhost." + folder.lastPathComponent)
             try? FileManager.default.removeItem(at: folder)
         }

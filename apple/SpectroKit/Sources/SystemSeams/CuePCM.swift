@@ -14,6 +14,7 @@ struct CuePCM {
         case .sampleAccepted: (frequency, pulses, duration) = (1_200, [(0, 0.065)], 0.080)
         case .rowSaved: (frequency, pulses, duration) = (1_800, [(0, 0.060), (0.100, 0.060)], 0.180)
         case .pressRejected: (frequency, pulses, duration) = (420, [(0, 0.025), (0.055, 0.025), (0.110, 0.025)], 0.150)
+        case .samplesDiscarded: (frequency, pulses, duration) = (950, [(0, 0.230)], 0.250)
         case .stopped: (frequency, pulses, duration) = (700, [(0, 0.160), (0.220, 0.080)], 0.330)
         }
         samples = (0..<Int(duration * Double(Self.sampleRate))).map { frame in

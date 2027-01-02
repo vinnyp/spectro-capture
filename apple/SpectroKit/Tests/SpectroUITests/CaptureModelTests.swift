@@ -22,9 +22,14 @@ import SystemSeams
     func startCapture(collection: Int64, facts: ShellFacts) throws {
         starts.append(facts); try call("start:\(collection)")
     }
-    func saveRow(row: Int64) throws { try call("save:\(row)") }
-    func retakeSample(row: Int64, index: UInt8) throws { try call("retake:\(row):\(index)") }
-    func trigger() throws { try call("press") }
+    func command(number: UInt64, command: CaptureCommand) throws {
+        switch command {
+        case let .save(row): try call("save:\(row)")
+        case let .retake(row, index): try call("retake:\(row):\(index)")
+        case .trigger: try call("press")
+        default: try call("command:\(number):\(command)")
+        }
+    }
     func loadCollection(id: Int64) throws { try call("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws { try call("collection:\(name):\(rows.count)") }
     func systemWillSleep() throws { try call("sleep") }
@@ -92,7 +97,7 @@ private func collection() -> SpectroCore.Collection {
     SpectroCore.Collection(id: 1, name: "Synthetic", samplesPerRow: 3, scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: 1)
 }
 private func row(_ id: Int) -> LoadedRow {
-    LoadedRow(id: Int64(id), position: Int64(id), code: "SYN-\(id)", name: "Synthetic \(id)", state: .pending, color: nil)
+    LoadedRow(id: Int64(id), position: Int64(id), code: "SYN-\(id)", name: "Synthetic \(id)", state: .pending, settled: false, color: nil)
 }
 private let color = RowColor(l: 50, a: 20, b: 30, c: 36, h: 56, xyz: [60, 30, 5], outsideSrgb: true)
 private let deviceState = DeviceState(identity: DeviceIdentity(kind: .simulated, model: "Demo Device", serial: "DEMO-0001", firmware: nil), batteryPercent: 100, calibration: .notDue, modes: [.m0])
@@ -221,7 +226,7 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
 
 @MainActor @Test func fullRowFeedbackAndColorOnlyAfterSave() throws {
     let h = try Harness(); defer { h.cleanup() }; h.start()
-    #expect(h.model.shortcuts == [CaptureShortcut(key: "Return", requiresCaptureFocus: true)])
+    #expect(h.model.shortcuts == ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period", "Shift-Command-E"].map { CaptureShortcut(key: $0, requiresCaptureFocus: true) })
     #expect(h.model.rows[0].color == nil)
     for count: UInt8 in 1...3 {
         h.model.press(); h.model.consume(.triggerAccepted(connection: 1, operation: UInt64(count)))
@@ -368,14 +373,14 @@ private let fileReasons: [FileReason] = [.missing, .notOurs, .newerFormat, .dama
 @MainActor @Test func sleepAndCommandFailuresReachModel() throws {
     let h = try Harness(); defer { h.cleanup() }; h.start()
     h.sleep.action?(); #expect(h.engine.calls.last == "sleep")
-    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep)); #expect(h.model.accepted == 0)
+    h.model.consume(.samplesDiscarded(row: 1, count: 3, reason: .sleep)); #expect(h.model.accepted == 0)
     h.engine.fail = true; h.model.press(); #expect(h.model.state == .fatal)
 }
 
 @MainActor @Test func rowMarksFollowDisplayAndLoadedValuesAreVisible() throws {
     let h = try Harness(); defer { h.cleanup() }; h.ready()
     #expect(h.model.rows[0].marks(display: nil) == [.no_value])
-    h.model.consume(.collectionLoaded(collection: collection(), rows: [LoadedRow(id: 1, position: 1, code: "SYN", name: nil, state: .captured, color: color)], resumeAvailable: false))
+    h.model.consume(.collectionLoaded(collection: collection(), rows: [LoadedRow(id: 1, position: 1, code: "SYN", name: nil, state: .captured, settled: false, color: color)], resumeAvailable: false))
     let row = h.model.rows[0]
     #expect(row.lab == LabD50(l: 50, a: 20, b: 30))
     #expect(row.marks(display: nil) == [.simulated, .outside_srgb, .cannot_show])
@@ -482,8 +487,9 @@ private func copyTable(_ domain: String) throws -> [String: [String]] {
 
 private enum ModelTestFailure: Error { case deadline(Int) }
 @MainActor private func eventually(line: Int = #line, _ condition: @MainActor () -> Bool) async throws {
-    // A slow machine can hold the main thread for seconds while another test draws a window.
-    let deadline = ContinuousClock.now + .seconds(60)
+    // Only a guard against hanging: GitHub's Macs under the thread sanitizer hold the main
+    // thread for over a minute while other tests draw windows.
+    let deadline = ContinuousClock.now + .seconds(300)
     while !condition() {
         if ContinuousClock.now >= deadline { throw ModelTestFailure.deadline(line) }
         try await Task.sleep(for: .milliseconds(1))
@@ -495,8 +501,9 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     let clock = TestClock()
     let stream = EngineStream { CaptureEngine.demoWithTestClock(listener: $0, clock: clock) }
     defer { try? stream.shutdown() }
+    let time = ModelTime()
     let model = CaptureModel(stream: stream, facts: h.facts, cues: h.feedback, announcements: h.feedback,
-        home: h.home, support: h.support, defaults: h.defaults)
+        home: h.home, support: h.support, defaults: h.defaults, now: { time.now })
     #expect(model.state == .choosingPlace)
     model.choosePlace(); try await eventually { model.state == .ready }
     model.createCollection(name: "Synthetic stream", rows: [NewItem(code: "SYN-STREAM", name: nil, alternateCode: nil, alternateName: nil)])
@@ -512,6 +519,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     }
     try await eventually { model.state == .capturing(.review) }
     #expect(model.rows[0].state == .pending)
+    time.now += .milliseconds(500)
     model.primaryAction()
     try await eventually { model.state == .finished }
     #expect(model.rows[0].state == .captured); #expect(model.rows[0].color != nil)
@@ -624,7 +632,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     let h = try Harness(); defer { h.cleanup() }
     h.start(); h.model.consume(.triggerAccepted(connection: 1, operation: 2))
     #expect(h.model.state == .capturing(.scanning))
-    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep))
+    h.model.consume(.samplesDiscarded(row: 1, count: 3, reason: .sleep))
     #expect(h.model.state == .capturing(.waiting))
 }
 
@@ -682,8 +690,9 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     let clock = TestClock()
     let stream = EngineStream { CaptureEngine.demoWithTestClock(listener: $0, clock: clock) }
     defer { try? stream.shutdown() }
+    let time = ModelTime()
     let model = CaptureModel(stream: stream, facts: h.facts, cues: h.feedback, announcements: h.feedback,
-        home: h.home, support: h.support, defaults: h.defaults)
+        home: h.home, support: h.support, defaults: h.defaults, now: { time.now })
     model.choosePlace(); try await eventually { model.state == .ready }
     model.createCollection(name: "Refused fixture", rows: [
         NewItem(code: "SYN-1", name: nil, alternateCode: nil, alternateName: nil)
@@ -711,6 +720,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         if accepted < 3 { try await eventually { model.accepted == accepted } }
     }
     try await eventually { model.state == .capturing(.review) }
+    time.now += .milliseconds(500)
     model.saveAndContinue()
     try await eventually { model.state == .halted }
     #expect(model.notice?.id.hasPrefix("save.locked.") == true)
@@ -741,6 +751,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     #expect(h.model.samples.allSatisfy { $0 != nil })
     #expect(h.feedback.cues == [.sampleAccepted, .sampleAccepted, .sampleAccepted])
     #expect(h.feedback.announcements.last?.text == "Sample 3 of 3. Check the samples, then save and continue.")
+    h.time.now += .milliseconds(500)
     h.model.press(); #expect(h.engine.calls.last == "press")
     h.model.primaryAction(); #expect(h.engine.calls.last == "save:1")
     h.model.retake(2); #expect(h.engine.calls.last == "retake:1:2")
@@ -750,7 +761,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     #expect(h.feedback.announcements.last?.text == "Sample 2 removed. Scan it again.")
     h.model.primaryAction(); #expect(h.engine.calls.last == "press")
     h.model.consume(.sampleAccepted(row: 1, index: 2, color: color, accepted: 3, needed: 3))
-    h.model.consume(.samplesDiscarded(row: 1, reason: .sleep))
+    h.model.consume(.samplesDiscarded(row: 1, count: 3, reason: .sleep))
     #expect(h.model.samples.map { $0 != nil } == [false, false, false])
     #expect(h.model.accepted == 0)
 }
@@ -762,6 +773,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         #expect(h.model.samples.count == Int(count)); #expect(h.model.accepted == 0)
         for index in 1...count { h.model.consume(.sampleAccepted(row: 1, index: index, color: color, accepted: index, needed: count)) }
         #expect(h.model.state == .capturing(.review))
+        h.time.now += .milliseconds(500)
         h.model.primaryAction(); #expect(h.engine.calls.last == "save:1")
         h.model.consume(.halted(cause: .disconnected))
         #expect(h.model.accepted == 0 && h.model.samples.allSatisfy { $0 == nil })
@@ -800,7 +812,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     }
 }
 
-@MainActor @Test func onlySleepAnnouncesTheSamplesItLetsGo() throws {
+@MainActor @Test func everyDiscardAnnouncesTheSamplesItLetsGo() throws {
     for reason: DiscardReason in [.sleep, .halted, .ended] {
         for count: UInt8 in 0...3 {
             let h = try Harness(); defer { h.cleanup() }; h.start()
@@ -810,10 +822,10 @@ private enum ModelTestFailure: Error { case deadline(Int) }
                 }
             }
             let before = h.feedback.announcements.count
-            h.model.consume(.samplesDiscarded(row: 1, reason: reason))
+            h.model.consume(.samplesDiscarded(row: 1, count: count, reason: reason))
             #expect(h.model.accepted == 0)
             #expect(h.model.samples == [nil, nil, nil])
-            if reason == .sleep && count > 0 {
+            if count > 0 {
                 #expect(h.feedback.announcements.count == before + 1)
                 #expect(h.feedback.announcements.last?.text == "\(count) \(count == 1 ? "sample" : "samples") on SYN-1 let go")
             } else { #expect(h.feedback.announcements.count == before) }
@@ -828,6 +840,7 @@ private enum ModelTestFailure: Error { case deadline(Int) }
         #expect(h.engine.calls.last == "press")
         h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3))
     }
+    h.time.now += .milliseconds(500)
     h.model.primaryAction()
     #expect(h.engine.calls.last == "save:1")
     h.model.consume(.savingRow(row: 1))
@@ -849,4 +862,307 @@ private enum ModelTestFailure: Error { case deadline(Int) }
     h.model.consume(.sampleAccepted(row: 2, index: 1, color: color, accepted: 1, needed: 3))
     h.model.press()
     #expect(h.engine.calls.count == before + 2)
+}
+
+@Suite @MainActor struct CaptureActionsTests {
+    @Test func lastSampleLocksSaveForHalfASecond() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        for n: UInt8 in 1...3 { h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3)) }
+        let before = h.engine.calls.count
+        h.time.now += .milliseconds(490)
+        h.model.saveAndContinue()
+        #expect(h.engine.calls.count == before)
+        #expect(h.feedback.cues.last == .pressRejected)
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.lockout)
+        h.time.now += .milliseconds(10)
+        h.model.primaryAction()
+        #expect(h.engine.calls.last == "save:1")
+    }
+    @Test func cancellingEndKeepsTwoSamples() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        for n: UInt8 in 1...2 { h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3)) }
+        let before = h.engine.calls.count
+        h.model.offerEnd()
+        #expect(h.model.confirmation?.id == "Capture.E23")
+        h.model.cancelConfirmation()
+        #expect(h.model.accepted == 2)
+        #expect(h.model.samples == [color, color, nil])
+        #expect(h.engine.calls.count == before)
+    }
+    @Test func sleepDiscardPersistsUntilAcceptedTrigger() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.samplesDiscarded(row: 1, count: 2, reason: .sleep))
+        #expect(h.model.discardNotice?.headline == "2 samples on SYN-1 let go")
+        #expect(h.feedback.cues == [.samplesDiscarded])
+        #expect(h.feedback.announcements.last?.text == "2 samples on SYN-1 let go")
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: true))
+        h.model.consume(.triggerRejected(reason: .paused))
+        #expect(h.model.discardNotice != nil)
+        h.model.consume(.triggerAccepted(connection: 1, operation: 2))
+        #expect(h.model.discardNotice == nil)
+    }
+    @Test func zeroDiscardIsSilent() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.samplesDiscarded(row: 1, count: 0, reason: .ended))
+        #expect(h.model.discardNotice == nil)
+        #expect(h.feedback.cues.isEmpty && h.feedback.announcements.isEmpty)
+    }
+    @Test func recentsComeOnlyFromSavesAndFlagRemovesThem() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start(); h.ready(count: 6)
+        for id: Int64 in 1...6 { h.model.consume(.rowSaved(row: id, color: color, spread: nil, nextRow: nil)) }
+        #expect(h.model.recents.map(\.id) == [6, 5, 4, 3, 2])
+        #expect(h.model.selection == nil)
+        h.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 6, code: "SYN-6", name: nil, settled: false, latestCause: .flaggedAfterCapture, attempts: 1, samplesKept: 0)]))
+        #expect(h.model.recents.map(\.id) == [5, 4, 3, 2])
+        #expect(h.model.rows.last?.state == .setAside)
+        h.model.consume(.sessionSummary(collection: 1, captured: 5, elapsedMs: 5000, chainCaptured: 5))
+        #expect(h.model.recents.count == 4)
+        h.model.showInCollection(5)
+        #expect(h.model.selection == 5)
+        h.model.closeFinished()
+        #expect(h.model.recents.isEmpty)
+    }
+    @Test func reviewStateAndSettledMarksFollowEvents() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        let aside = SetAsideRow(itemId: 1, code: "SYN-1", name: "Synthetic 1", settled: true, latestCause: .skippedMidSet, attempts: 2, samplesKept: 1)
+        h.model.consume(.reviewListChanged(rows: [aside]))
+        h.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        #expect(h.model.place == .review && h.model.currentRow == nil)
+        #expect(h.model.reviewRows == [aside])
+        #expect(h.model.rows[0].settled)
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.review)
+    }
+    @Test func numberedAnswersMatchOnlyTheirOwnAction() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        var entries: [CaptureActionResult] = []
+        h.model.onAction = { entries.append($0) }
+        h.model.pause(); h.model.resume()
+        h.model.consume(.commandAnswered(number: 2, rejection: .notPaused))
+        h.model.consume(.commandAnswered(number: 1, rejection: nil))
+        h.model.consume(.commandAnswered(number: 1, rejection: nil))
+        #expect(entries.count == 2)
+        #expect(entries[0].action == .resume && entries[0].rejection == .notPaused)
+        #expect(entries[1].action == .pause && !entries[1].ignored)
+    }
+    @Test func shortcutsNeedCaptureFocusAndHaveNoBareLettersOrSpace() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        #expect(Set(h.model.shortcuts.map(\.key)).isSuperset(of: ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period", "Shift-Command-E"]))
+        for shortcut in h.model.shortcuts {
+            #expect(shortcut.requiresCaptureFocus)
+            #expect(shortcut.key != "Space" && shortcut.key != " ")
+            #expect(shortcut.key == "Return" || shortcut.key.contains("Command-"))
+        }
+        let before = h.engine.calls.count
+        h.model.performShortcut("Return", captureFocused: false)
+        #expect(h.engine.calls.count == before)
+    }
+    @Test func earlySummaryStaysUntilDoneAndSingularFinishIsCorrect() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.sessionSummary(collection: 1, captured: 1, elapsedMs: 4500, chainCaptured: 1))
+        #expect(h.model.state == .finished)
+        #expect(h.model.finishedNotice?.headline == TemporaryCopy.ended)
+        h.model.closeFinished(); h.start()
+        h.model.consume(.captureComplete(collection: 1, captured: 1, elapsedMs: 4500, chainCaptured: 1))
+        #expect(h.model.finishedNotice?.headline.contains("1 swatch in") == true)
+        #expect(h.model.finishedNotice?.headline.contains("1 swatches") == false)
+    }
+}
+
+
+@Suite @MainActor struct CaptureEventTests {
+    @Test func queueWriteMovesToAFreshSampleSet() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.sampleAccepted(row: 1, index: 1, color: color, accepted: 1, needed: 3))
+        h.model.consume(.savingRow(row: 1))
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: false))
+        #expect(h.model.state == .capturing(.waiting))
+        #expect(h.model.samples == [nil, nil, nil] && h.model.accepted == 0)
+    }
+    @Test func pauseNoticeDoesNotRepeatAnOldDiscard() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.samplesDiscarded(row: 1, count: 1, reason: .paused))
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: true))
+        #expect(h.model.pausedNotice?.body.contains("1 sample") == true)
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: false))
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: true))
+        #expect(h.model.pausedNotice?.body.contains("1 sample") == false)
+    }
+    @Test func flagUnchangedUsesBothApprovedVariants() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.flagUnchanged(row: 1, reason: .stillWaiting))
+        #expect(h.model.notice?.headline == "SYN-1 is still waiting in the queue")
+        #expect(h.model.notice?.body == "You'll come back to it when the queue comes round. There's nothing here to flag.")
+        #expect(h.feedback.announcements.last?.text == h.model.notice?.headline)
+        h.model.consume(.flagUnchanged(row: 1, reason: .alreadySetAside))
+        #expect(h.model.notice?.headline == "SYN-1 is already set aside")
+        #expect(h.model.notice?.body == "The swatch you just left is waiting for you at the end. There's nothing here to flag.")
+        #expect(h.feedback.cues.isEmpty)
+    }
+    @Test func globalSaveRefusalDoesNotNameRowZero() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.saveRefused(row: 0, cause: .noRoom, outcome: .notSaved))
+        #expect(h.model.state == .halted)
+        #expect(h.model.notice?.headline == TemporaryCopy.save(.noRoom, outcome: .notSaved))
+        #expect(h.feedback.cues == [.stopped])
+    }
+    @Test func retakeRemainsAvailableInTheLastSampleLockout() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        for n: UInt8 in 1...3 { h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3)) }
+        h.model.retake(2)
+        #expect(h.engine.calls.last == "retake:1:2")
+        h.model.primaryAction()
+        #expect(h.feedback.cues.last == .pressRejected)
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.lockout)
+    }
+    @Test func leaveOffersSendOnlyWhenConfirmed() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 1, code: "SYN-1", name: nil, settled: false, latestCause: .skippedMidSet, attempts: 1, samplesKept: 1)]))
+        h.model.consume(.captureStateChanged(place: .review, currentRow: 1, paused: false))
+        let before = h.engine.calls.count
+        h.model.offerLeaveSetAside(1)
+        #expect(h.model.confirmation?.id == "Capture.E27")
+        #expect(h.model.confirmation?.body.contains("note") == false)
+        h.model.cancelConfirmation()
+        h.model.offerLeaveAllSetAside()
+        #expect(h.model.confirmation?.id == "Capture.E39")
+        #expect(h.engine.calls.count == before)
+        h.model.confirm()
+        #expect(h.engine.calls.count == before + 1)
+        #expect(h.model.confirmation == nil)
+    }
+}
+
+@Suite @MainActor struct CaptureLeftoverTests {
+    @Test func aRefusedSkipSoundsAndSpeaks() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.commandRejected(reason: .scanInFlight))
+        #expect(h.feedback.cues == [.pressRejected])
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.rejected(.scanInFlight))
+    }
+    @Test func anotherFileClearsWhatTheLastOneShowed() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: 2))
+        h.model.consume(.samplesDiscarded(row: 2, count: 1, reason: .paused))
+        h.model.showInCollection(1); h.model.offerEnd()
+        #expect(h.model.confirmation != nil && !h.model.recents.isEmpty)
+        h.model.consume(.fileReady(path: "/synthetic/other.sqlite", collections: []))
+        #expect(h.model.recents.isEmpty && h.model.selection == nil)
+        #expect(h.model.discardNotice == nil && h.model.confirmation == nil)
+    }
+    @Test func aStopWithdrawsTheEndOffer() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.offerEnd()
+        h.model.consume(.halted(cause: .disconnected))
+        #expect(h.model.confirmation == nil)
+    }
+}
+@Suite @MainActor struct CaptureQuestionTests {
+    @Test(arguments: ["Return", "Command-Right Arrow", "Command-Delete", "Command-Period"])
+    func nothingHappensBehindAQuestion(_ key: String) throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.offerEnd()
+        let calls = h.engine.calls.count
+        h.model.performShortcut(key, captureFocused: true)
+        #expect(h.engine.calls.count == calls)
+        #expect(h.feedback.cues == [.pressRejected])
+        #expect(h.feedback.announcements.last?.text == TemporaryCopy.answerFirst)
+        #expect(h.model.confirmation != nil)
+    }
+    @Test func returnOutsideASessionIsAnOrdinaryKey() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.ready(count: 2)
+        var reported = 0; h.model.onAction = { _ in reported += 1 }
+        h.model.performShortcut("Return", captureFocused: false)
+        #expect(h.model.shortcutNotice == nil && reported == 0)
+    }
+    @Test func tryAgainGoesBackToThatSwatch() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 2, code: "SYN-2", name: nil, settled: false, latestCause: .flaggedDamaged, attempts: 1, samplesKept: 1)]))
+        h.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        h.model.offerLeaveSetAside(2)
+        #expect(h.model.confirmation != nil)
+        let calls = h.engine.calls.count
+        h.model.tryLeftSwatchAgain()
+        #expect(h.model.confirmation == nil && h.engine.calls.count == calls + 1)
+    }
+    @Test func doneReadsTheCollectionAgainAndKeepsTheSelection() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.sessionSummary(collection: 1, captured: 1, elapsedMs: 1000, chainCaptured: 1))
+        h.model.showInCollection(1)
+        let calls = h.engine.calls.count
+        h.model.closeFinished()
+        #expect(h.engine.calls.count == calls + 1 && h.model.state == .ready)
+        #expect(h.model.selection == 1)
+    }
+}
+@Suite @MainActor struct CaptureCopyTests {
+    @Test func reviewEndOfferNamesTheNextPendingSwatch() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        h.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 1, code: "SYN-1", name: nil, settled: false, latestCause: .skippedMidSet, attempts: 1, samplesKept: 1)]))
+        h.model.consume(.captureStateChanged(place: .review, currentRow: 1, paused: false))
+        h.model.offerEnd()
+        #expect(h.model.confirmation?.body.hasSuffix("Your next session picks up at SYN-2.") == true)
+        #expect(h.model.confirmation?.actions == ["End session", "Review the set-aside swatches", "Keep scanning"])
+    }
+    @Test func noteFreeLeaveVariantsMatchTheCopyFile() throws {
+        let table = try copyTable("capture-mode")
+        let one = try #require(table["E27"])
+        #expect(TemporaryCopy.leaveOne("SYN").headline == one[0].replacingOccurrences(of: "⟨code⟩", with: "SYN"))
+        #expect(TemporaryCopy.leaveOne("SYN").body == one[1].replacingOccurrences(of: "Add a note if you like — missing, or damaged. ", with: ""))
+        let all = try #require(table["E39"])
+        #expect(TemporaryCopy.leaveAll(2, dropped: 2, code: "SYN").body == all[1]
+            .replacingOccurrences(of: "Add one note for all of them if you like. ", with: "")
+            .replacingOccurrences(of: "⟨dropped⟩", with: "2").replacingOccurrences(of: "⟨code⟩", with: "SYN"))
+    }
+    @Test func zeroOrMissingBlanksDoNotLeaveSentencesBehind() {
+        let body = Copy.endBody(dropped: 0, code: nil, deferred: 0, next: "SYN")
+        #expect(!body.contains("samples") && !body.contains("0 swatches"))
+        #expect(body.hasSuffix("Your next session picks up at SYN."))
+        #expect(!TemporaryCopy.leaveAll(2, dropped: 0, code: nil).body.contains("samples"))
+        #expect(Copy.pausedBody(captured: 0, deferred: 0, pending: 0, code: nil, dropped: 0) == "The trigger is off while you're paused.")
+    }
+    @Test func causeLabelsMatchTheRequiredLabels() {
+        #expect(TemporaryCopy.cause(.skippedMidSet) == "Skipped mid-set")
+        #expect(TemporaryCopy.cause(.flaggedDamaged) == "Flagged as missing or damaged")
+        #expect(TemporaryCopy.cause(.flaggedAfterCapture) == "Flagged after capture")
+    }
+}
+
+@Suite @MainActor struct CaptureSavingTests {
+    @Test func anUnchangedSnapshotDoesNotFinishASave() throws {
+        let h = try Harness(); defer { h.cleanup() }; h.start()
+        for n: UInt8 in 1...3 { h.model.consume(.sampleAccepted(row: 1, index: n, color: color, accepted: n, needed: 3)) }
+        h.model.consume(.savingRow(row: 1))
+        h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: false))
+        #expect(h.model.state == .capturing(.saving))
+        #expect(!h.model.canMove && !h.model.canPause && !h.model.canEnd)
+        h.model.consume(.rowSaved(row: 1, color: color, spread: nil, nextRow: 2))
+        #expect(h.model.state == .capturing(.waiting))
+    }
+}
+
+@MainActor @Test func savingIsNotWaitingForScriptInput() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(h.model.scriptWaiting)
+    h.model.consume(.savingRow(row: 1))
+    #expect(!h.model.scriptWaiting)
+}
+
+@MainActor @Test func scanInFlightRefusalWasNotWaitingForScriptInput() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    var results: [CaptureActionResult] = []
+    h.model.onAction = { results.append($0) }
+    h.model.press()
+    h.model.consume(.commandAnswered(number: 1, rejection: .scanInFlight))
+    #expect(results.count == 1)
+    #expect(results.first?.waiting == false)
+    #expect(results.first?.rejection == .scanInFlight)
+}
+
+@MainActor @Test func interactionRecordingWaitsForPause() throws {
+    let h = try Harness(); defer { h.cleanup() }; h.start()
+    #expect(!h.model.canRecordInteractions)
+    h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: true))
+    #expect(h.model.canRecordInteractions)
+    h.model.consume(.captureStateChanged(place: .queue, currentRow: 1, paused: false))
+    #expect(!h.model.canRecordInteractions)
 }

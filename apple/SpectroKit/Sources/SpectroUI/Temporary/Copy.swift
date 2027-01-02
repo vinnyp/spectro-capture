@@ -157,6 +157,53 @@ public enum Copy {
         }
         return sentences.joined(separator: " ")
     }
+    public static let paused = "Paused"
+    public static let resumeScanning = "Resume"
+    public static let endHeadline = "Stop here for now?"
+    public static let endSession = "End session"
+    public static let reviewSetAside = "Review the set-aside swatches"
+    public static let keepScanning = "Keep scanning"
+    public static func completionHeadline(captured: Int64, elapsed: String) -> String {
+        let template = captured == 1 ? captureE24.headline.replacingOccurrences(of: "swatches", with: "swatch") : captureE24.headline
+        return fill(template, ["captured": String(captured), "elapsed": elapsed])
+    }
+    public static func flagUnchanged(_ code: String, reason: FlagUnchangedReason) -> Entry {
+        switch reason {
+        case .alreadySetAside: Entry(headline: "\(code) is already set aside", body: "The swatch you just left is waiting for you at the end. There's nothing here to flag.", actions: "")
+        case .stillWaiting: Entry(headline: "\(code) is still waiting in the queue", body: "You'll come back to it when the queue comes round. There's nothing here to flag.", actions: "")
+        }
+    }
+    public static func discarded(_ count: UInt8, code: String, setAside: Bool) -> Entry {
+        Entry(headline: samplesLetGo(count, code: code), body: setAside
+            ? "\(code) hadn't been saved. It goes back to its first sample and is back in the set-aside swatches."
+            : "\(code) hadn't been saved. It goes back to its first sample and is still waiting in the queue.", actions: "")
+    }
+    private static func tallies(captured: Int64, deferred: Int, pending: Int) -> String {
+        var parts: [String] = []
+        if captured > 0 { parts.append("\(captured) scanned") }
+        if deferred > 0 { parts.append("\(deferred) set aside") }
+        if pending > 0 { parts.append("\(pending) to go") }
+        return parts.isEmpty ? "" : parts.joined(separator: ", ") + ". "
+    }
+    public static func pausedBody(captured: Int64, deferred: Int, pending: Int, code: String?, dropped: UInt8) -> String {
+        var body = tallies(captured: captured, deferred: deferred, pending: pending) + "The trigger is off while you're paused."
+        if let code { body += " Resuming starts \(code) again from its first sample." }
+        if dropped > 0 { body += dropped == 1 ? " The 1 sample you'd taken on it was let go." : " The \(dropped) samples you'd taken on it were let go." }
+        return body
+    }
+    public static func endBody(dropped: UInt8, code: String?, deferred: Int, next: String?) -> String {
+        var body = "What you've saved stays saved. Anything set aside stays set aside, and anything you haven't reached stays waiting. A swatch you haven't saved yet starts over next time."
+        if dropped > 0, let code {
+            body += dropped == 1
+                ? " The 1 sample you'd taken on \(code) will be let go when you stop, or if you go to the set-aside swatches now."
+                : " The \(dropped) samples you'd taken on \(code) will be let go when you stop, or if you go to the set-aside swatches now."
+        }
+        if deferred > 0 {
+            body += deferred == 1 ? " 1 swatch is set aside — deal with it now, another day, or just look back over it whenever you like." : " \(deferred) swatches are set aside — deal with them now, another day, or just look back over them whenever you like."
+        }
+        body += next.map { " Your next session picks up at \($0)." } ?? " Your next session opens straight into the swatches you set aside."
+        return body
+    }
     public static func fill(_ text: String, _ values: [String: String]) -> String {
         values.reduce(text) { $0.replacingOccurrences(of: "⟨\($1.key)⟩", with: $1.value) }
     }

@@ -6,6 +6,7 @@ mod reader;
 mod writer;
 pub use open::CreateFailure;
 pub use reader::{CaptureSummary, CollectionSnapshot, CollectionSummary, Reader};
+pub use writer::interactions::Interaction;
 #[cfg(feature = "test-controls")]
 pub use writer::{CommitFault, SaveStep, set_step_observer};
 pub use writer::{Settings, Writer};
@@ -56,6 +57,8 @@ pub enum Error {
     DuplicateCode,
     EmptyKey,
     CurrentReadingExists,
+    WrongItemState,
+    SessionNotActive,
     RawPayloadUnsupported,
     ActiveSessionElsewhere,
     InvalidSet(&'static str),

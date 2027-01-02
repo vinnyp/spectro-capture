@@ -147,6 +147,9 @@ pub enum DiscardReason {
     Sleep,
     Halted,
     Ended,
+    Paused,
+    Review,
+    Settled,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedRow {
@@ -156,6 +159,7 @@ pub struct LoadedRow {
 pub(super) enum Pending {
     Create(String),
     Open(String),
+    Interactions(u64),
     List,
     Load,
     Collection,
@@ -165,6 +169,8 @@ pub(super) enum Pending {
         color: RowColor,
         spread: Option<f64>,
     },
+    QueueWrite(crate::store_worker::CaptureWrite),
+    ReviewList(i64),
     End,
     QuitWrite,
     QuitClose,
@@ -257,13 +263,15 @@ impl Loop {
         let Some(pending) = self.jobs.remove(&ticket) else {
             return;
         };
-        if matches!(
-            &answer,
-            Err(s::Error::Commit {
-                outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
-                ..
-            } | s::Error::FileMovedDuringCommit)
-        ) {
+        if !matches!(pending, Pending::Interactions(_))
+            && matches!(
+                &answer,
+                Err(s::Error::Commit {
+                    outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
+                    ..
+                } | s::Error::FileMovedDuringCommit)
+            )
+        {
             self.uncertain = true;
         }
 
@@ -294,6 +302,10 @@ impl Loop {
                     _ => unreachable!(),
                 }
             }
+            Pending::Interactions(number) => self.emit(EngineEvent::InteractionsAnswered {
+                number,
+                refusal: answer.err().map(|_| InteractionReason::Store),
+            }),
             Pending::List => match answer {
                 Ok(Answer::Collections(collections)) => {
                     if let Some(path) = &self.file {
@@ -369,6 +381,8 @@ impl Loop {
                             samples_needed: needed,
                         });
                         self.emit(EngineEvent::SessionStarted { identity });
+                        self.capture_snapshot();
+                        self.load_review_list();
                         // The device may have gone, or been swapped, while the file answered.
                         let same = self
                             .connection
@@ -410,10 +424,6 @@ impl Loop {
                     return;
                 }
                 self.saving = None;
-                let (answer, after_commit) = match answer {
-                    Ok(Answer::SavePostReadFailed(e)) => (Err(e), true),
-                    other => (other, false),
-                };
                 // The answer is reported even after a halt: it is the only word on this reading.
                 let capture = self.capture.as_mut().expect("a save has its capture");
                 match answer {
@@ -422,7 +432,7 @@ impl Loop {
                         complete,
                     }) => {
                         let collection = capture.collection.id;
-                        let next = capture.saved(remembered, self.clock.now());
+                        let next = capture.saved(remembered, complete.is_some(), self.clock.now());
                         self.emit(EngineEvent::RowSaved {
                             row,
                             color,
@@ -430,8 +440,10 @@ impl Loop {
                             next_row: next.unwrap_or(None),
                         });
                         match next {
-                            Ok(Some(_)) => {}
-                            Ok(None) => {
+                            Ok(Some(_)) => {
+                                self.capture_snapshot();
+                            }
+                            Ok(None) if complete.is_some() => {
                                 // Finished: a later disconnect is not a halt, and another may start.
                                 self.session = None;
                                 let summary = complete.expect("last save has completion figures");
@@ -442,21 +454,165 @@ impl Loop {
                                     chain_captured: summary.chain_captured,
                                 });
                             }
+                            Ok(None) => {
+                                self.capture_snapshot();
+                                self.load_review_list();
+                            }
                             Err(_) => self.halt(HaltCause::FileChanged),
                         }
                     }
                     Err(e) => {
-                        let (cause, mut outcome) = failure(&e);
-                        if after_commit {
-                            outcome = if cause == SaveCause::FileMoved {
-                                SaveOutcome::InTheMovedFile
-                            } else {
-                                SaveOutcome::Unknown
-                            };
-                        }
+                        let (cause, outcome) = failure(&e);
                         self.uncertain = outcome == SaveOutcome::Unknown;
                         // SaveRefused says what became of the set; "discarded" could be untrue.
                         capture.discard();
+                        self.emit(EngineEvent::SaveRefused {
+                            row,
+                            cause,
+                            outcome,
+                        });
+                        self.halt(HaltCause::Save);
+                        if self.quitting {
+                            self.quitting = false;
+                            self.emit(EngineEvent::QuitCancelled);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Pending::ReviewList(session) => {
+                if self
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.session.id == session)
+                {
+                    match answer {
+                        Ok(Answer::ReviewList(rows)) => {
+                            self.emit(EngineEvent::ReviewListChanged { rows })
+                        }
+                        Err(_) => self.halt(HaltCause::FileChanged),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            Pending::QueueWrite(action) => {
+                if self.saving != Some(ticket) {
+                    return;
+                }
+                self.saving = None;
+                match answer {
+                    Ok(Answer::Progress(progress)) => {
+                        use crate::{capture::QueueMove, store_worker::CaptureWrite};
+                        let capture = self.capture.as_mut().unwrap();
+                        let preserve = match action {
+                            CaptureWrite::Leave(row) => capture.current != Some(row),
+                            CaptureWrite::LeaveAll => capture.current.is_some_and(|row| {
+                                capture
+                                    .collection
+                                    .items
+                                    .iter()
+                                    .any(|i| i.id == row && i.settled)
+                            }),
+                            _ => false,
+                        };
+                        let discarded = (preserve
+                            && progress.status == c::SessionStatus::Complete
+                            && capture.accepted() > 0)
+                            .then(|| (capture.current.unwrap(), capture.accepted()));
+                        match action {
+                            CaptureWrite::Skip(row) => capture.last_move = QueueMove::Skipped(row),
+                            CaptureWrite::SetAside(row, _, _) | CaptureWrite::FlagSaved(row) => {
+                                let item = capture
+                                    .collection
+                                    .items
+                                    .iter_mut()
+                                    .find(|i| i.id == row)
+                                    .unwrap();
+                                item.state = c::ItemState::SetAside;
+                                item.settled = false;
+                                capture.last_move = QueueMove::SetAside(row);
+                            }
+                            CaptureWrite::Choose(_) => capture.place = Place::Review,
+                            CaptureWrite::Leave(row) => {
+                                capture
+                                    .collection
+                                    .items
+                                    .iter_mut()
+                                    .find(|i| i.id == row)
+                                    .unwrap()
+                                    .settled = true
+                            }
+                            CaptureWrite::LeaveAll => {
+                                for item in &mut capture.collection.items {
+                                    if item.state == c::ItemState::SetAside {
+                                        item.settled = true;
+                                    }
+                                }
+                            }
+                        }
+                        let current = match action {
+                            CaptureWrite::Choose(None) => None,
+                            CaptureWrite::SetAside(..) if capture.place == Place::Review => None,
+                            CaptureWrite::FlagSaved(_) if capture.place == Place::Review => {
+                                capture.current
+                            }
+                            CaptureWrite::Leave(row) if capture.current == Some(row) => None,
+                            CaptureWrite::LeaveAll if !preserve => None,
+                            _ => progress.remembered_item_id,
+                        };
+                        if preserve && progress.status != c::SessionStatus::Complete {
+                            if capture.state != State::Halted {
+                                capture.state = if self.scan.is_some() {
+                                    State::Scanning
+                                } else if capture.accepted() == capture.needed() {
+                                    State::Review
+                                } else {
+                                    State::Waiting
+                                };
+                            }
+                        } else {
+                            capture.progress(
+                                current,
+                                progress.status == c::SessionStatus::Complete,
+                                self.clock.now(),
+                            );
+                        }
+                        capture.collection.remembered_item_id = progress.remembered_item_id;
+                        if let Some(summary) = progress.summary {
+                            self.cancel_scan();
+                            if let Some((row, count)) = discarded {
+                                self.emit(EngineEvent::SamplesDiscarded {
+                                    row,
+                                    count,
+                                    reason: DiscardReason::Ended,
+                                });
+                            }
+                            self.complete_capture(summary);
+                        }
+                        self.capture_snapshot();
+                        self.load_review_list();
+                    }
+                    Err(e) => {
+                        let (cause, outcome) = failure(&e);
+                        self.uncertain = outcome == SaveOutcome::Unknown;
+                        let capture = self.capture.as_mut().unwrap();
+                        let row = match action {
+                            crate::store_worker::CaptureWrite::Skip(row)
+                            | crate::store_worker::CaptureWrite::SetAside(row, _, _)
+                            | crate::store_worker::CaptureWrite::FlagSaved(row)
+                            | crate::store_worker::CaptureWrite::Leave(row) => row,
+                            _ => capture.current.unwrap_or(0),
+                        };
+                        if matches!(
+                            action,
+                            crate::store_worker::CaptureWrite::Leave(_)
+                                | crate::store_worker::CaptureWrite::LeaveAll
+                        ) {
+                            self.cancel_scan();
+                            self.discard_samples(DiscardReason::Halted);
+                        } else {
+                            capture.discard();
+                        }
                         self.emit(EngineEvent::SaveRefused {
                             row,
                             cause,
@@ -477,6 +633,15 @@ impl Loop {
                     // open marks it interrupted.
                     self.reject(Rejection::EndNotSaved);
                 } else {
+                    if let Ok(Answer::Ended(summary)) = answer {
+                        let collection = self.capture.as_ref().unwrap().collection.id;
+                        self.emit(EngineEvent::SessionSummary {
+                            collection,
+                            captured: summary.captured,
+                            elapsed_ms: summary.elapsed_ms,
+                            chain_captured: summary.chain_captured,
+                        });
+                    }
                     self.capture = None;
                     self.session = None;
                     self.emit(EngineEvent::SessionEnded);
@@ -500,10 +665,47 @@ impl Loop {
             self.quit_progress();
         }
     }
+    pub(super) fn record_interactions(&mut self, number: u64, entries: Vec<Interaction>) {
+        if !self.answered.insert(number) {
+            return;
+        }
+        let refusal = if self.quitting {
+            Some(InteractionReason::Quitting)
+        } else if self.uncertain {
+            Some(InteractionReason::NeedsReopen)
+        } else if self.file.is_none() {
+            Some(InteractionReason::NoFile)
+        } else if self.starting.is_some() {
+            Some(InteractionReason::Starting)
+        } else if self.saving.is_some() || self.jobs.values().any(|j| matches!(j, Pending::End)) {
+            Some(InteractionReason::Saving)
+        } else if self.scan.is_some() {
+            Some(InteractionReason::ScanInFlight)
+        } else if self
+            .capture
+            .as_ref()
+            .is_some_and(|c| !c.paused && !matches!(c.state, State::Halted | State::Complete))
+        {
+            Some(InteractionReason::SetWaiting)
+        } else {
+            None
+        };
+        if refusal.is_some() {
+            self.emit(EngineEvent::InteractionsAnswered { number, refusal });
+        } else {
+            self.submit(
+                Job::RecordInteractions(entries),
+                Pending::Interactions(number),
+            );
+        }
+    }
     pub(super) fn capture_rejection(&self) -> Option<Rejection> {
         match &self.session {
             _ if self.quitting => Some(Rejection::Quitting),
-            _ if self.saving.is_some() => Some(Rejection::Saving),
+            _ if self.saving.is_some() || self.jobs.values().any(|j| matches!(j, Pending::End)) => {
+                Some(Rejection::Saving)
+            }
+            _ if self.starting.is_some() => Some(Rejection::Starting),
             _ if self
                 .capture
                 .as_ref()
@@ -514,6 +716,7 @@ impl Loop {
             None => Some(Rejection::NoSession),
             Some(s) if s.halted => Some(Rejection::SessionHalted),
             _ if self.scan.is_some() => Some(Rejection::ScanInFlight),
+            _ if self.capture.as_ref().is_some_and(|c| c.paused) => Some(Rejection::Paused),
             _ => None,
         }
     }
@@ -541,7 +744,7 @@ impl Loop {
         let rejection = self.capture_rejection().or_else(|| {
             self.capture
                 .as_ref()
-                .filter(|c| c.current == row && c.state == State::Review)
+                .filter(|c| c.current == Some(row) && c.state == State::Review)
                 .is_none()
                 .then_some(Rejection::NothingToSave)
         });
@@ -584,7 +787,7 @@ impl Loop {
             return;
         }
         let capture = self.capture.as_mut().unwrap();
-        if capture.current != row || !capture.retake(index) {
+        if capture.current != Some(row) || !capture.retake(index) {
             self.emit(EngineEvent::TriggerRejected {
                 reason: Rejection::NoSuchSample,
             });
@@ -603,29 +806,35 @@ impl Loop {
         if let Some(c) = &mut self.capture
             && c.accepted() > 0
         {
-            let row = c.current;
+            let row = c.current.unwrap();
+            let count = c.accepted();
             c.discard();
-            self.emit(EngineEvent::SamplesDiscarded { row, reason });
+            self.emit(EngineEvent::SamplesDiscarded { row, count, reason });
         }
     }
     pub(super) fn sleep(&mut self) {
-        if self.saving.is_some() {
+        if self
+            .saving
+            .and_then(|ticket| self.jobs.get(&ticket))
+            .is_some_and(|pending| {
+                matches!(
+                    pending,
+                    Pending::Save { .. }
+                        | Pending::QueueWrite(crate::store_worker::CaptureWrite::SetAside(..))
+                )
+            })
+        {
             return;
         }
-        let scanning = self.scan.is_some();
         self.cancel_scan();
+        self.discard_samples(DiscardReason::Sleep);
         if let Some(c) = &mut self.capture
-            && !matches!(c.state, State::Halted | State::Complete)
-            && (scanning || c.accepted() > 0)
+            && c.state == State::Scanning
         {
-            let row = c.current;
             c.discard();
-            self.emit(EngineEvent::SamplesDiscarded {
-                row,
-                reason: DiscardReason::Sleep,
-            });
         }
     }
+
     pub(super) fn cancel_scan(&mut self) {
         if let (Some(c), Some(o)) = (&self.connection, self.scan.take())
             && let Some(w) = &mut self.worker
@@ -662,5 +871,208 @@ impl Loop {
         }
         self.submit(Job::Close, Pending::QuitClose);
         self.quit_closing = true;
+    }
+}
+
+impl Loop {
+    fn load_review_list(&mut self) {
+        if let Some(c) = &self.capture {
+            self.submit(
+                Job::ReviewList(c.collection.id),
+                Pending::ReviewList(c.session.id),
+            );
+        }
+    }
+    fn complete_capture(&mut self, summary: s::CaptureSummary) {
+        let collection = self.capture.as_ref().unwrap().collection.id;
+        self.session = None;
+        self.emit(EngineEvent::CaptureComplete {
+            collection,
+            captured: summary.captured,
+            elapsed_ms: summary.elapsed_ms,
+            chain_captured: summary.chain_captured,
+        });
+    }
+    pub(super) fn review_command(&mut self, command: CaptureCommand) {
+        use crate::{capture::QueueMove, store_worker::CaptureWrite};
+        let bypass_scan = matches!(
+            command,
+            CaptureCommand::Pause
+                | CaptureCommand::ReviewNow
+                | CaptureCommand::LeaveReview
+                | CaptureCommand::LeaveAllSetAside
+                | CaptureCommand::LeaveSetAside { .. }
+        );
+        let reason = self.capture_rejection().filter(|reason| {
+            !(*reason == Rejection::ScanInFlight && bypass_scan
+                || *reason == Rejection::Paused
+                    && matches!(
+                        command,
+                        CaptureCommand::Pause
+                            | CaptureCommand::Resume
+                            | CaptureCommand::LeaveReview
+                            | CaptureCommand::ReviewNow
+                    ))
+        });
+        if let Some(reason) = reason {
+            self.reject(reason);
+            return;
+        }
+        let capture = self.capture.as_ref().unwrap();
+        let action = match command {
+            CaptureCommand::Pause => {
+                if capture.paused {
+                    self.reject(Rejection::AlreadyPaused);
+                    return;
+                }
+                self.cancel_scan();
+                self.discard_samples(DiscardReason::Paused);
+                self.capture.as_mut().unwrap().pause(self.clock.now());
+                return;
+            }
+            CaptureCommand::Resume => {
+                if !capture.paused {
+                    self.reject(Rejection::NotPaused);
+                    return;
+                }
+                self.capture.as_mut().unwrap().resume(self.clock.now());
+                return;
+            }
+            CaptureCommand::Skip { row } => {
+                if capture.current != Some(row) {
+                    self.reject(Rejection::StaleRow);
+                    return;
+                }
+                if capture.place == Place::Queue && capture.accepted() == 0 {
+                    CaptureWrite::Skip(row)
+                } else {
+                    CaptureWrite::SetAside(row, c::SetAsideCause::SkippedMidSet, capture.samples())
+                }
+            }
+            CaptureCommand::Flag => match capture.last_move {
+                QueueMove::Saved(row) => CaptureWrite::FlagSaved(row),
+                QueueMove::Skipped(row) => {
+                    self.emit(EngineEvent::FlagUnchanged {
+                        row,
+                        reason: FlagUnchanged::StillWaiting,
+                    });
+                    return;
+                }
+                QueueMove::SetAside(row) => {
+                    self.emit(EngineEvent::FlagUnchanged {
+                        row,
+                        reason: FlagUnchanged::AlreadySetAside,
+                    });
+                    return;
+                }
+                QueueMove::Nothing => {
+                    let Some(row) = capture.current else {
+                        self.reject(Rejection::SetWaiting);
+                        return;
+                    };
+                    CaptureWrite::SetAside(row, c::SetAsideCause::FlaggedDamaged, capture.samples())
+                }
+            },
+            CaptureCommand::ChooseReview { row } | CaptureCommand::LeaveSetAside { row } => {
+                if capture.place != Place::Review {
+                    self.reject(Rejection::NotInReview);
+                    return;
+                }
+                let item = capture
+                    .collection
+                    .items
+                    .iter()
+                    .find(|i| i.id == row && i.state == c::ItemState::SetAside);
+                if item.is_none()
+                    || matches!(command, CaptureCommand::LeaveSetAside { .. })
+                        && item.unwrap().settled
+                {
+                    self.reject(Rejection::NoSuchRow);
+                    return;
+                }
+                if matches!(command, CaptureCommand::ChooseReview { .. }) {
+                    self.discard_samples(DiscardReason::Review);
+                    CaptureWrite::Choose(Some(row))
+                } else {
+                    if capture.current == Some(row) {
+                        self.cancel_scan();
+                        self.discard_samples(DiscardReason::Settled);
+                    }
+                    CaptureWrite::Leave(row)
+                }
+            }
+            CaptureCommand::LeaveAllSetAside => {
+                if capture.place != Place::Review {
+                    self.reject(Rejection::NotInReview);
+                    return;
+                }
+                if !capture
+                    .collection
+                    .items
+                    .iter()
+                    .any(|i| i.state == c::ItemState::SetAside && !i.settled)
+                {
+                    self.reject(Rejection::NoSuchRow);
+                    return;
+                }
+                let discard = capture.current.is_some_and(|row| {
+                    capture
+                        .collection
+                        .items
+                        .iter()
+                        .any(|i| i.id == row && !i.settled)
+                });
+                if discard {
+                    self.cancel_scan();
+                    self.discard_samples(DiscardReason::Settled);
+                }
+                CaptureWrite::LeaveAll
+            }
+            CaptureCommand::ReviewNow => {
+                if capture.place != Place::Queue {
+                    self.reject(Rejection::NotInReview);
+                    return;
+                }
+                if !capture
+                    .collection
+                    .items
+                    .iter()
+                    .any(|i| i.state == c::ItemState::SetAside)
+                {
+                    self.reject(Rejection::NoSuchRow);
+                    return;
+                }
+                self.cancel_scan();
+                self.discard_samples(DiscardReason::Review);
+                let capture = self.capture.as_mut().unwrap();
+                if capture.paused {
+                    capture.resume(self.clock.now());
+                }
+                CaptureWrite::Choose(None)
+            }
+            CaptureCommand::LeaveReview => {
+                if capture.place != Place::Review {
+                    self.reject(Rejection::NotInReview);
+                    return;
+                }
+                self.end();
+                return;
+            }
+            _ => unreachable!(),
+        };
+        let capture = self.capture.as_mut().unwrap();
+        let session = capture.session.id;
+        let elapsed = capture.elapsed_ms(self.clock.now());
+        capture.state = State::Saving;
+        let ticket = self.submit(
+            Job::QueueWrite {
+                session,
+                action: action.clone(),
+                elapsed,
+                at: self.clock.utc_now(),
+            },
+            Pending::QueueWrite(action),
+        );
+        self.saving = Some(ticket);
     }
 }

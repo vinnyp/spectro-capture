@@ -70,3 +70,19 @@ fn interruption_sleep_end_and_completion_are_distinct() {
         SessionStatus::Complete
     );
 }
+
+#[test]
+fn set_aside_causes_have_closed_stable_text_forms() {
+    for (cause, text) in [
+        (SetAsideCause::SkippedMidSet, "skipped_mid_set"),
+        (SetAsideCause::FlaggedDamaged, "flagged_damaged"),
+        (SetAsideCause::FlaggedAfterCapture, "flagged_after_capture"),
+    ] {
+        assert_eq!(cause.as_str(), text);
+        assert_eq!(cause.to_string(), text);
+        assert_eq!(text.parse::<SetAsideCause>(), Ok(cause));
+    }
+    for text in ["", "unknown", "SkippedMidSet", "flagged_damaged "] {
+        assert!(text.parse::<SetAsideCause>().is_err());
+    }
+}

@@ -75,7 +75,7 @@ The v1 instrument family is the Nix Spectro 2 / Spectro L (Nix Sensor), connecte
 
 ## 6. How work lands
 
-Worktree → branch → PR → attended merge. Never commit or push directly to `main` — there is no "tiny fix" exception; a one-character typo goes through a PR too. Commit messages are imperative ("add X", not "added X" or "adds X"). If a PR touches device code, say in the PR body what needs to be verified on real hardware. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full human-facing procedure — this file doesn't duplicate it.
+Worktree → branch → PR → attended merge. Never commit or push directly to `main` — there is no "tiny fix" exception; a one-character typo goes through a PR too. Every PR that contains code, however small, needs an independent code review and must pass the peer-review gate before it merges: no open blocker or major finding, and any code changed after the review reviewed again. The PR body says what was reviewed, at which commit, and what was not. Commit messages are imperative ("add X", not "added X" or "adds X"). If a PR touches device code, say in the PR body what needs to be verified on real hardware. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full human-facing procedure — this file doesn't duplicate it.
 
 ## 7. Repo map
 

@@ -1,5 +1,6 @@
 //! Single-owner decision loop. All foreign calls, including event delivery, run elsewhere.
 mod storage;
+pub use crate::capture::Place;
 use crate::{
     capture::{Capture, RowColor, State},
     preflight::{Report, ShellFacts},
@@ -7,7 +8,8 @@ use crate::{
 };
 use spectro_catalog as catalog;
 use spectro_device::*;
-pub use spectro_store::CollectionSummary;
+pub use spectro_store::{CollectionSummary, Interaction};
+use std::cell::Cell;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicUsize, Ordering},
@@ -34,6 +36,12 @@ pub enum Initiator {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
+    Paused,
+    StaleRow,
+    NotInReview,
+    NoSuchRow,
+    AlreadyPaused,
+    NotPaused,
     ScanInFlight,
     SetWaiting,
     NothingToSave,
@@ -53,6 +61,27 @@ pub enum Rejection {
     ExplicitSwitchRequired,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureCommand {
+    Trigger { row: i64 },
+    Save { row: i64 },
+    Retake { row: i64, index: u8 },
+    Pause,
+    Resume,
+    Skip { row: i64 },
+    Flag,
+    ChooseReview { row: i64 },
+    LeaveSetAside { row: i64 },
+    LeaveAllSetAside,
+    ReviewNow,
+    LeaveReview,
+    End,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagUnchanged {
+    StillWaiting,
+    AlreadySetAside,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HaltCause {
     Disconnected,
     Save,
@@ -62,8 +91,45 @@ pub enum HaltCause {
     DeviceNotResponding,
     Device(DeviceError),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractionReason {
+    NoFile,
+    ScanInFlight,
+    SetWaiting,
+    Saving,
+    Starting,
+    Quitting,
+    NeedsReopen,
+    Store,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    InteractionsAnswered {
+        number: u64,
+        refusal: Option<InteractionReason>,
+    },
+    CommandAnswered {
+        number: u64,
+        rejection: Option<Rejection>,
+    },
+    CaptureStateChanged {
+        place: Place,
+        current_row: Option<i64>,
+        paused: bool,
+    },
+    ReviewListChanged {
+        rows: Vec<catalog::SetAsideRow>,
+    },
+    FlagUnchanged {
+        row: i64,
+        reason: FlagUnchanged,
+    },
+    SessionSummary {
+        collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
+    },
     FileReady {
         path: String,
         collections: Vec<CollectionSummary>,
@@ -93,7 +159,7 @@ pub enum EngineEvent {
         session: i64,
         collection: i64,
         resumed: bool,
-        current_row: i64,
+        current_row: Option<i64>,
         samples_needed: u8,
     },
     CaptureRefused {
@@ -114,6 +180,7 @@ pub enum EngineEvent {
     },
     SamplesDiscarded {
         row: i64,
+        count: u8,
         reason: DiscardReason,
     },
     SavingRow {
@@ -225,10 +292,8 @@ enum Message {
     FailSave(spectro_store::Error),
     #[cfg(feature = "test-controls")]
     StoreHook(Box<dyn FnOnce(&mut spectro_store::Writer) + Send>),
-    End,
-    Trigger,
-    SaveRow(i64),
-    RetakeSample(i64, u8),
+    Capture(u64, CaptureCommand),
+    RecordInteractions(u64, Vec<Interaction>),
     Shutdown,
     Device(DeviceEvent),
     Takeover(ConnectionId),
@@ -367,17 +432,27 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.send(Message::StoreHook(hook))
     }
-    pub fn end_session(&self) -> Result<(), EngineError> {
-        self.send(Message::End)
+    pub fn record_interactions(
+        &self,
+        number: u64,
+        entries: Vec<Interaction>,
+    ) -> Result<(), EngineError> {
+        self.send(Message::RecordInteractions(number, entries))
     }
-    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
-        self.send(Message::SaveRow(row))
+    pub fn command(&self, number: u64, command: CaptureCommand) -> Result<(), EngineError> {
+        self.send(Message::Capture(number, command))
     }
-    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
-        self.send(Message::RetakeSample(row, index))
+    pub fn end_session(&self, number: u64) -> Result<(), EngineError> {
+        self.command(number, CaptureCommand::End)
     }
-    pub fn trigger(&self) -> Result<(), EngineError> {
-        self.send(Message::Trigger)
+    pub fn save_row(&self, row: i64, number: u64) -> Result<(), EngineError> {
+        self.command(number, CaptureCommand::Save { row })
+    }
+    pub fn retake_sample(&self, row: i64, index: u8, number: u64) -> Result<(), EngineError> {
+        self.command(number, CaptureCommand::Retake { row, index })
+    }
+    pub fn trigger(&self, row: i64, number: u64) -> Result<(), EngineError> {
+        self.command(number, CaptureCommand::Trigger { row })
     }
     pub fn shutdown(&self) -> Result<(), EngineError> {
         match self
@@ -493,6 +568,8 @@ struct PendingConnect {
     failed_cancel: bool,
 }
 struct Loop {
+    answer_number: Cell<Option<u64>>,
+    answered: std::collections::BTreeSet<u64>,
     store: store_worker::Worker,
     jobs: BTreeMap<u64, Pending>,
     file: Option<String>,
@@ -541,6 +618,8 @@ impl Loop {
             },
         );
         Self {
+            answer_number: Cell::new(None),
+            answered: std::collections::BTreeSet::new(),
             store,
             jobs: BTreeMap::new(),
             file: None,
@@ -573,6 +652,15 @@ impl Loop {
         self.next
     }
     fn emit(&self, event: EngineEvent) {
+        if let EngineEvent::TriggerRejected { reason } | EngineEvent::CommandRejected { reason } =
+            &event
+            && let Some(number) = self.answer_number.take()
+        {
+            let _ = self.events.send(EngineEvent::CommandAnswered {
+                number,
+                rejection: Some(*reason),
+            });
+        }
         let _ = self.events.send(event);
     }
     fn reject(&self, reason: Rejection) {
@@ -580,6 +668,16 @@ impl Loop {
     }
     fn halt(&mut self, cause: HaltCause) {
         self.scan = None;
+        let saving_samples = self
+            .saving
+            .and_then(|ticket| self.jobs.get(&ticket))
+            .is_some_and(|pending| {
+                matches!(
+                    pending,
+                    Pending::Save { .. }
+                        | Pending::QueueWrite(crate::store_worker::CaptureWrite::SetAside(..))
+                )
+            });
         if let Some(session) = &mut self.session
             && !session.halted
         {
@@ -587,11 +685,15 @@ impl Loop {
             self.scan_row = None;
             if let Some(c) = &mut self.capture {
                 // A set being saved is not lost; its answer is still to come.
-                let (row, lost) = (c.current, c.accepted() > 0 && self.saving.is_none());
+                let (row, count) = (
+                    c.current.unwrap_or(0),
+                    if !saving_samples { c.accepted() } else { 0 },
+                );
                 c.halt(self.clock.now());
-                if lost {
+                if count > 0 {
                     self.emit(EngineEvent::SamplesDiscarded {
                         row,
+                        count,
                         reason: DiscardReason::Halted,
                     });
                 }
@@ -825,6 +927,126 @@ impl Loop {
             EventKind::Discovered(_) => {}
         }
     }
+    fn trigger(&mut self, row: i64) {
+        let rejected = self.capture_rejection().or_else(|| {
+            self.capture
+                .as_ref()
+                .filter(|c| c.state == State::Review || c.current.is_none())
+                .map(|_| Rejection::SetWaiting)
+        });
+        if let Some(reason) = rejected {
+            self.emit(EngineEvent::TriggerRejected { reason });
+            return;
+        }
+        if self.capture.as_ref().unwrap().current != Some(row) {
+            self.emit(EngineEvent::TriggerRejected {
+                reason: Rejection::StaleRow,
+            });
+            return;
+        }
+        let Some(c) = self
+            .connection
+            .as_ref()
+            .filter(|c| c.state.is_some())
+            .map(|c| c.id)
+        else {
+            self.emit(EngineEvent::TriggerRejected {
+                reason: Rejection::NotConnected,
+            });
+            return;
+        };
+        let o = OperationId(self.id());
+        self.scan = Some(o);
+        let capture = self.capture.as_mut().expect("session has capture");
+        self.scan_row = capture.current;
+        capture.last_move = crate::capture::QueueMove::Nothing;
+        capture.state = State::Scanning;
+        let tx = self.tx.clone();
+        self.clock.schedule(
+            LIVENESS_TIMEOUT,
+            Box::new(move || {
+                let _ = tx.send(Message::Liveness(c, o));
+            }),
+        );
+        self.worker.as_mut().unwrap().call(c, o, Call::Measure);
+        self.emit(EngineEvent::TriggerAccepted {
+            connection: c,
+            operation: o,
+        });
+    }
+    fn end(&mut self) {
+        let ending = self.jobs.values().any(|j| matches!(j, Pending::End));
+        let refusal = if self.quitting {
+            Some(Rejection::Quitting)
+        } else if self.uncertain {
+            Some(Rejection::NeedsReopen)
+        } else if self.saving.is_some() || ending {
+            Some(Rejection::Saving)
+        } else if self.starting.is_some() {
+            Some(Rejection::Starting)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.reject(reason);
+            return;
+        }
+        self.cancel_scan();
+        self.discard_samples(DiscardReason::Ended);
+        if let Some(c) = self.capture.as_mut() {
+            if c.state == State::Complete {
+                self.capture = None;
+                self.session = None;
+                self.emit(EngineEvent::SessionEnded);
+            } else {
+                let id = c.session.id;
+                let elapsed = c.elapsed_ms(self.clock.now());
+                let guard = c.guard_count;
+                c.halt(self.clock.now());
+                self.session.as_mut().unwrap().halted = true;
+                self.submit(
+                    Job::EndSession {
+                        id,
+                        elapsed,
+                        guard,
+                        at: self.clock.utc_now(),
+                    },
+                    Pending::End,
+                );
+            }
+        } else {
+            self.emit(EngineEvent::SessionEnded);
+        }
+    }
+    fn capture_command(&mut self, number: u64, command: CaptureCommand) {
+        if !self.answered.insert(number) {
+            return;
+        }
+        self.answer_number.set(Some(number));
+        match command {
+            CaptureCommand::Trigger { row } => self.trigger(row),
+            CaptureCommand::Save { row } => self.save_row(row),
+            CaptureCommand::Retake { row, index } => self.retake_sample(row, index),
+            CaptureCommand::End => self.end(),
+            other => self.review_command(other),
+        }
+        if let Some(number) = self.answer_number.take() {
+            self.emit(EngineEvent::CommandAnswered {
+                number,
+                rejection: None,
+            });
+            self.capture_snapshot();
+        }
+    }
+    fn capture_snapshot(&self) {
+        if let Some(c) = &self.capture {
+            self.emit(EngineEvent::CaptureStateChanged {
+                place: c.place,
+                current_row: c.current,
+                paused: c.paused,
+            });
+        }
+    }
     fn run(mut self, rx: mpsc::Receiver<Message>) -> bool {
         while let Ok(message) = rx.recv() {
             match message {
@@ -933,92 +1155,10 @@ impl Loop {
                 Message::StoreHook(hook) => {
                     self.submit(Job::Hook(hook), Pending::Hook);
                 }
-                Message::End => {
-                    let ending = self.jobs.values().any(|j| matches!(j, Pending::End));
-                    let refusal = if self.quitting {
-                        Some(Rejection::Quitting)
-                    } else if self.uncertain {
-                        Some(Rejection::NeedsReopen)
-                    } else if self.saving.is_some() || ending {
-                        Some(Rejection::Saving)
-                    } else if self.starting.is_some() {
-                        Some(Rejection::Starting)
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = refusal {
-                        self.reject(reason);
-                        continue;
-                    }
-                    self.cancel_scan();
-                    self.discard_samples(DiscardReason::Ended);
-                    if let Some(c) = self.capture.as_mut() {
-                        if c.state == State::Complete {
-                            self.capture = None;
-                            self.session = None;
-                            self.emit(EngineEvent::SessionEnded);
-                        } else {
-                            let id = c.session.id;
-                            let elapsed = c.elapsed_ms(self.clock.now());
-                            let guard = c.guard_count;
-                            c.halt(self.clock.now());
-                            self.session.as_mut().unwrap().halted = true;
-                            self.submit(
-                                Job::EndSession {
-                                    id,
-                                    elapsed,
-                                    guard,
-                                    at: self.clock.utc_now(),
-                                },
-                                Pending::End,
-                            );
-                        }
-                    } else {
-                        self.emit(EngineEvent::SessionEnded);
-                    }
+                Message::RecordInteractions(number, entries) => {
+                    self.record_interactions(number, entries)
                 }
-                Message::SaveRow(row) => self.save_row(row),
-                Message::RetakeSample(row, index) => self.retake_sample(row, index),
-                Message::Trigger => {
-                    let rejected = self.capture_rejection().or_else(|| {
-                        self.capture
-                            .as_ref()
-                            .filter(|c| c.state == State::Review)
-                            .map(|_| Rejection::SetWaiting)
-                    });
-                    if let Some(reason) = rejected {
-                        self.emit(EngineEvent::TriggerRejected { reason });
-                        continue;
-                    }
-                    let Some(c) = self
-                        .connection
-                        .as_ref()
-                        .filter(|c| c.state.is_some())
-                        .map(|c| c.id)
-                    else {
-                        self.emit(EngineEvent::TriggerRejected {
-                            reason: Rejection::NotConnected,
-                        });
-                        continue;
-                    };
-                    let o = OperationId(self.id());
-                    self.scan = Some(o);
-                    let capture = self.capture.as_mut().expect("session has capture");
-                    self.scan_row = Some(capture.current);
-                    capture.state = State::Scanning;
-                    let tx = self.tx.clone();
-                    self.clock.schedule(
-                        LIVENESS_TIMEOUT,
-                        Box::new(move || {
-                            let _ = tx.send(Message::Liveness(c, o));
-                        }),
-                    );
-                    self.worker.as_mut().unwrap().call(c, o, Call::Measure);
-                    self.emit(EngineEvent::TriggerAccepted {
-                        connection: c,
-                        operation: o,
-                    });
-                }
+                Message::Capture(number, command) => self.capture_command(number, command),
                 Message::Device(e) => self.event(e),
                 Message::Liveness(c, o) => {
                     if self.connection.as_ref().is_some_and(|s| s.id == c) && self.scan == Some(o) {
@@ -1150,7 +1290,7 @@ mod capture_binding_tests {
         // Exercise the operation's immutable binding independently of current queue selection.
         coordinator.scan = Some(OperationId(3));
         coordinator.scan_row = Some(1);
-        coordinator.capture.as_mut().unwrap().current = 2;
+        coordinator.capture.as_mut().unwrap().current = Some(2);
         coordinator.event(DeviceEvent {
             connection_id: ConnectionId(1),
             operation_id: Some(OperationId(3)),
@@ -1169,3 +1309,6 @@ mod capture_binding_tests {
         assert_eq!(coordinator.capture.as_ref().unwrap().accepted(), 0);
     }
 }
+
+#[cfg(test)]
+mod interactions_tests;

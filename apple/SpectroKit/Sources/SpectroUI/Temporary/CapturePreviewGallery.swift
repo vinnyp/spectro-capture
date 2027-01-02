@@ -40,7 +40,7 @@ enum CapturePreviewScenario: String, CaseIterable {
             let name = index == 3 ? "Harbor Slate" : "Synthetic swatch \(index)"
             let state: ItemState = finished || index < 3 ? .captured : index == 12 ? .setAside : .pending
             let value = state == .captured ? (index == 2 ? vivid : color) : nil
-            return LoadedRow(id: Int64(index), position: Int64(index), code: code, name: name, state: state, color: value)
+            return LoadedRow(id: Int64(index), position: Int64(index), code: code, name: name, state: state, settled: false, color: value)
         }
         model.consume(.collectionLoaded(collection: collection, rows: rows, resumeAvailable: self == .resume))
         if self == .ready || self == .resume { return model }
@@ -88,9 +88,7 @@ enum CapturePreviewScenario: String, CaseIterable {
     func connect(device: String, initiator: Initiator) throws {}
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws {}
-    func saveRow(row: Int64) throws {}
-    func retakeSample(row: Int64, index: UInt8) throws {}
-    func trigger() throws {}
+    func command(number: UInt64, command: CaptureCommand) throws {}
     func loadCollection(id: Int64) throws {}
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}

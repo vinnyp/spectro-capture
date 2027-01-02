@@ -228,3 +228,71 @@ pub struct Session {
     pub elapsed_ms: i64,
     pub guard_count: i64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetAsideCause {
+    SkippedMidSet,
+    FlaggedDamaged,
+    FlaggedAfterCapture,
+}
+impl SetAsideCause {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SkippedMidSet => "skipped_mid_set",
+            Self::FlaggedDamaged => "flagged_damaged",
+            Self::FlaggedAfterCapture => "flagged_after_capture",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownSetAsideCause(pub String);
+impl std::fmt::Display for UnknownSetAsideCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown set-aside cause: {}", self.0)
+    }
+}
+impl std::error::Error for UnknownSetAsideCause {}
+impl std::str::FromStr for SetAsideCause {
+    type Err = UnknownSetAsideCause;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "skipped_mid_set" => Ok(Self::SkippedMidSet),
+            "flagged_damaged" => Ok(Self::FlaggedDamaged),
+            "flagged_after_capture" => Ok(Self::FlaggedAfterCapture),
+            _ => Err(UnknownSetAsideCause(text.into())),
+        }
+    }
+}
+impl std::fmt::Display for SetAsideCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideRow {
+    pub item_id: i64,
+    pub code: String,
+    pub name: Option<String>,
+    pub settled: bool,
+    pub latest_cause: SetAsideCause,
+    pub attempts: i64,
+    pub samples_kept: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteProgress {
+    pub summary: Option<CaptureSummary>,
+    pub status: SessionStatus,
+    pub remembered_item_id: Option<i64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedSet {
+    pub reading_id: i64,
+    pub progress: WriteProgress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSummary {
+    pub captured: i64,
+    pub elapsed_ms: i64,
+    pub chain_captured: i64,
+}

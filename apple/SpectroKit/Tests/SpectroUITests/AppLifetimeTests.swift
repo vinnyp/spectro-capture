@@ -12,9 +12,7 @@ import Testing
     func connect(device: String, initiator: Initiator) throws {}
     func disconnect() throws {}
     func startCapture(collection: Int64, facts: ShellFacts) throws {}
-    func saveRow(row: Int64) throws {}
-    func retakeSample(row: Int64, index: UInt8) throws {}
-    func trigger() throws {}
+    func command(number: UInt64, command: CaptureCommand) throws {}
     func loadCollection(id: Int64) throws {}
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}
@@ -102,8 +100,9 @@ import Testing
 }
 
 @MainActor private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
-    // A slow machine can hold the main thread for seconds while another test draws a window.
-    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+    // Only a guard against hanging: GitHub's Macs under the thread sanitizer hold the main
+    // thread for over a minute while other tests draw windows.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(300))
     while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
     try #require(condition(), "Engine event did not arrive")
 }

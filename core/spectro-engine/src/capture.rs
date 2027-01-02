@@ -52,10 +52,25 @@ fn mode_name(mode: d::ScanMode) -> &'static str {
         d::ScanMode::M2 => "M2",
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Queue,
+    Review,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueMove {
+    Nothing,
+    Saved(i64),
+    Skipped(i64),
+    SetAside(i64),
+}
 pub struct Capture {
     pub collection: c::Collection,
     pub session: c::Session,
-    pub current: i64,
+    pub current: Option<i64>,
+    pub place: Place,
+    pub paused: bool,
+    pub last_move: QueueMove,
     pub(crate) state: State,
     pub guard_count: i64,
     samples: Vec<Option<c::Sample>>,
@@ -68,21 +83,38 @@ impl Capture {
         session: c::Session,
         now: Duration,
     ) -> Result<Self, CaptureError> {
-        let c::QueueTarget::Row(current) =
-            c::opening_target(&collection.items, collection.remembered_item_id)
-        else {
-            return Err(CaptureError::NoPendingRow);
+        let (current, place) =
+            match c::opening_target(&collection.items, collection.remembered_item_id) {
+                c::QueueTarget::Row(row) => (Some(row), Place::Queue),
+                c::QueueTarget::SetAside => (None, Place::Review),
+                _ => return Err(CaptureError::NoPendingRow),
+            };
+        let (current, place) = if place == Place::Review && collection.remembered_in_review {
+            (
+                collection.remembered_item_id.filter(|id| {
+                    collection
+                        .items
+                        .iter()
+                        .any(|i| i.id == *id && i.state == c::ItemState::SetAside)
+                }),
+                Place::Review,
+            )
+        } else {
+            (current, place)
         };
         let elapsed = u64::try_from(session.elapsed_ms).unwrap_or(0);
         Ok(Self {
             collection,
             current,
+            place,
+            paused: false,
+            last_move: QueueMove::Nothing,
             state: State::Waiting,
             guard_count: 0,
             samples: vec![None; usize::from(session.samples_per_row)],
             session,
             elapsed: Duration::from_millis(elapsed),
-            since: Some(now),
+            since: current.is_some().then_some(now),
         })
     }
     pub fn elapsed_ms(&self, now: Duration) -> i64 {
@@ -117,7 +149,7 @@ impl Capture {
         value: d::Measurement,
         at: String,
     ) -> Result<(u8, RowColor), CaptureError> {
-        if row != self.current {
+        if Some(row) != self.current {
             return Err(CaptureError::NoPendingRow);
         }
         if value.raw_payload.is_some() {
@@ -331,7 +363,7 @@ impl Capture {
             });
         }
         Ok(c::Reading {
-            item_id: self.current,
+            item_id: self.current.ok_or(CaptureError::NoPendingRow)?,
             session_id: Some(self.session.id),
             measured_at: samples
                 .iter()
@@ -349,35 +381,68 @@ impl Capture {
             derived,
         })
     }
-    /// The save may finish after a halt: the row is captured either way, and a halt stays.
+    pub fn samples(&self) -> Vec<c::Sample> {
+        self.samples.iter().flatten().cloned().collect()
+    }
+    pub fn pause(&mut self, now: Duration) {
+        self.stop_clock(now);
+        self.discard();
+        self.paused = true;
+    }
+    pub fn resume(&mut self, now: Duration) {
+        self.paused = false;
+        self.since = self.current.is_some().then_some(now);
+    }
+    fn stop_clock(&mut self, now: Duration) {
+        if let Some(since) = self.since.take() {
+            self.elapsed += now.saturating_sub(since);
+        }
+    }
+    /// A committed write can arrive after a device halt; keep the halt in that case.
     pub fn saved(
         &mut self,
         remembered: Option<i64>,
+        complete: bool,
         now: Duration,
     ) -> Result<Option<i64>, CaptureError> {
+        let row = self.current.ok_or(CaptureError::NoPendingRow)?;
         self.samples.fill(None);
         self.collection
             .items
             .iter_mut()
-            .find(|v| v.id == self.current)
+            .find(|v| v.id == row)
             .unwrap()
             .state = c::ItemState::Captured;
-        let next = c::next_pending(&self.collection.items, Some(self.current));
-        if next != remembered {
+        let next = if self.place == Place::Review {
+            None
+        } else {
+            c::next_pending(&self.collection.items, Some(row))
+        };
+        if self.place == Place::Queue && next != remembered {
             return Err(CaptureError::QueueChanged);
         }
+        self.last_move = QueueMove::Saved(row);
+        self.progress(next, complete, now);
         self.collection.remembered_item_id = remembered;
-        if let Some(row) = next {
-            self.current = row;
+        Ok(next)
+    }
+    pub fn progress(&mut self, current: Option<i64>, complete: bool, now: Duration) {
+        self.samples.fill(None);
+        self.current = current;
+        self.collection.remembered_item_id = current;
+        if complete {
+            self.stop_clock(now);
+            self.state = State::Complete;
+        } else {
+            if current.is_none() {
+                self.place = Place::Review;
+                self.stop_clock(now);
+            } else if !self.paused && self.state != State::Halted && self.since.is_none() {
+                self.since = Some(now);
+            }
             if self.state != State::Halted {
                 self.state = State::Waiting;
             }
-        } else {
-            if let Some(s) = self.since.take() {
-                self.elapsed += now.saturating_sub(s);
-            }
-            self.state = State::Complete;
         }
-        Ok(next)
     }
 }

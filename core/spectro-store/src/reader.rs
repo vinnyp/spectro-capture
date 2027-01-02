@@ -19,20 +19,21 @@ pub struct CollectionSummary {
     pub resume_available: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaptureSummary {
-    pub captured: i64,
-    pub elapsed_ms: i64,
-    pub chain_captured: i64,
-}
+pub use spectro_catalog::CaptureSummary;
 
 /// Independent read-only connection. Multi-query reads share a short snapshot.
 pub struct Reader {
     connection: Connection,
     identity: Arc<FileIdentity>,
 }
+#[cfg(feature = "test-controls")]
+thread_local! { pub(crate) static REFUSE_CONNECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl Reader {
     pub(crate) fn connect(identity: Arc<FileIdentity>) -> Result<Self> {
+        #[cfg(feature = "test-controls")]
+        if REFUSE_CONNECTIONS.with(|refuse| refuse.get()) {
+            return Err(crate::Error::NoPermission);
+        }
         identity.check()?;
         let connection =
             Connection::open_with_flags(&identity.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -48,12 +49,17 @@ impl Reader {
             identity,
         })
     }
+    pub(crate) fn progress_stamp(&self, session: i64) -> Result<Vec<rusqlite::types::Value>> {
+        self.identity.check()?;
+        crate::writer::progress_stamp(&self.connection, session)
+    }
     pub(crate) fn exists(&self, table: &str, id: i64) -> Result<bool> {
         self.identity.check()?;
         let sql = match table {
             "comparison_data" => "SELECT 1 FROM comparison_data WHERE id=?1",
             "collection" => "SELECT 1 FROM collection WHERE id=?1",
             "session" => "SELECT 1 FROM session WHERE id=?1",
+            "seam_interaction" => "SELECT 1 FROM seam_interaction WHERE id=?1",
             "reading" => "SELECT 1 FROM reading WHERE id=?1",
             _ => return Err(Error::InvalidSet("unknown commit target")),
         };
@@ -62,6 +68,37 @@ impl Reader {
             .query_row(sql, [id], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+    pub fn set_aside_list(&self, collection: i64) -> Result<Vec<SetAsideRow>> {
+        self.identity.check()?;
+        let mut stmt = self.connection.prepare("SELECT i.id,i.code,i.name,i.settled,
+            (SELECT cause FROM attempt WHERE item_id=i.id AND outcome='set_aside' ORDER BY id DESC LIMIT 1),
+            (SELECT count(*) FROM attempt WHERE item_id=i.id),
+            (SELECT count(*) FROM sample s WHERE s.attempt_id IN (SELECT id FROM attempt WHERE item_id=i.id) OR s.reading_id IN (SELECT id FROM reading WHERE item_id=i.id))
+            FROM item i WHERE i.collection_id=?1 AND i.state='set_aside' ORDER BY i.position,i.id")?;
+        let rows = stmt
+            .query_map([collection], |r| {
+                let text: String = r.get(4)?;
+                let latest_cause = text.parse().map_err(|e: UnknownSetAsideCause| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(SetAsideRow {
+                    item_id: r.get(0)?,
+                    code: r.get(1)?,
+                    name: r.get(2)?,
+                    settled: r.get(3)?,
+                    latest_cause,
+                    attempts: r.get(5)?,
+                    samples_kept: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.identity.check()?;
+        Ok(rows)
     }
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
         self.identity.check()?;
@@ -100,21 +137,7 @@ impl Reader {
     /// Completion figures from one snapshot, including every resumed predecessor.
     pub fn capture_summary(&self, session: i64) -> Result<CaptureSummary> {
         self.identity.check()?;
-        let summary = self.connection.query_row(
-            "WITH RECURSIVE chain(id,previous_session_id,elapsed_ms) AS (
-                SELECT id,previous_session_id,elapsed_ms FROM session WHERE id=?1
-                UNION
-                SELECT s.id,s.previous_session_id,s.elapsed_ms FROM session s
-                JOIN chain c ON s.id=c.previous_session_id
-            )
-            SELECT
-                (SELECT count(*) FROM item WHERE collection_id=s.collection_id AND state='captured'),
-                (SELECT sum(elapsed_ms) FROM chain),
-                (SELECT count(DISTINCT item_id) FROM reading WHERE session_id IN (SELECT id FROM chain))
-            FROM session s WHERE s.id=?1",
-            [session],
-            |r| Ok(CaptureSummary { captured: r.get(0)?, elapsed_ms: r.get(1)?, chain_captured: r.get(2)? }),
-        )?;
+        let summary = crate::writer::capture_summary(&self.connection, session)?;
         self.identity.check()?;
         Ok(summary)
     }

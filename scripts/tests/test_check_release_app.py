@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 import plistlib
+import re
 import tempfile
 import sys
 import unittest
@@ -41,6 +42,12 @@ class ReleaseAppTests(unittest.TestCase):
             return self.symbols
         with patch.object(checker, "output", side_effect=output):
             return checker.check(self.app)
+
+    def test_guided_run_marker_fails(self):
+        source = SCRIPT.parent.parent / "apple/SpectroKit/Sources/SpectroUI/Temporary/InteractionRecorder.swift"
+        marker = re.search(r'static let marker = "([^"]+)"', source.read_text())[1]
+        self.symbols = marker
+        self.assertTrue(any(marker in e for e in self.check()))
 
     def test_clean_app_passes(self):
         self.assertEqual(self.check(), [])

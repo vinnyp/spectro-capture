@@ -1,6 +1,8 @@
 //! Explicit value translation keeps UniFFI out of the device seam and engine.
 mod capture;
+mod interactions;
 use capture::*;
+pub use interactions::*;
 use spectro_device as d;
 use spectro_engine::coordinator as e;
 use std::sync::Arc;
@@ -347,6 +349,13 @@ pub enum Initiator {
 }
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum Rejection {
+    Paused,
+    StaleRow,
+    NotInReview,
+    NoSuchRow,
+    AlreadyPaused,
+    NotPaused,
+
     ScanInFlight,
     SetWaiting,
     NothingToSave,
@@ -368,6 +377,12 @@ pub enum Rejection {
 impl From<e::Rejection> for Rejection {
     fn from(v: e::Rejection) -> Self {
         match v {
+            e::Rejection::Paused => Self::Paused,
+            e::Rejection::StaleRow => Self::StaleRow,
+            e::Rejection::NotInReview => Self::NotInReview,
+            e::Rejection::NoSuchRow => Self::NoSuchRow,
+            e::Rejection::AlreadyPaused => Self::AlreadyPaused,
+            e::Rejection::NotPaused => Self::NotPaused,
             e::Rejection::ScanInFlight => Self::ScanInFlight,
             e::Rejection::SetWaiting => Self::SetWaiting,
             e::Rejection::NothingToSave => Self::NothingToSave,
@@ -406,6 +421,32 @@ pub enum ConnectionFailure {
 }
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum EngineEvent {
+    InteractionsAnswered {
+        number: u64,
+        refusal: Option<InteractionReason>,
+    },
+    CommandAnswered {
+        number: u64,
+        rejection: Option<Rejection>,
+    },
+    CaptureStateChanged {
+        place: CapturePlace,
+        current_row: Option<i64>,
+        paused: bool,
+    },
+    ReviewListChanged {
+        rows: Vec<SetAsideRow>,
+    },
+    FlagUnchanged {
+        row: i64,
+        reason: FlagUnchangedReason,
+    },
+    SessionSummary {
+        collection: i64,
+        captured: i64,
+        elapsed_ms: i64,
+        chain_captured: i64,
+    },
     FileReady {
         path: String,
         collections: Vec<CollectionSummary>,
@@ -435,7 +476,7 @@ pub enum EngineEvent {
         session: i64,
         collection: i64,
         resumed: bool,
-        current_row: i64,
+        current_row: Option<i64>,
         samples_needed: u8,
     },
     CaptureRefused {
@@ -456,6 +497,7 @@ pub enum EngineEvent {
     },
     SamplesDiscarded {
         row: i64,
+        count: u8,
         reason: DiscardReason,
     },
     SavingRow {
@@ -531,6 +573,12 @@ pub enum EngineEvent {
 impl From<e::EngineEvent> for EngineEvent {
     fn from(v: e::EngineEvent) -> Self {
         match v {
+            e::EngineEvent::InteractionsAnswered { number, refusal } => {
+                Self::InteractionsAnswered {
+                    number,
+                    refusal: refusal.map(Into::into),
+                }
+            }
             e::EngineEvent::FileReady { path, collections } => Self::FileReady {
                 path,
                 collections: collections.into_iter().map(Into::into).collect(),
@@ -598,8 +646,9 @@ impl From<e::EngineEvent> for EngineEvent {
                 accepted,
                 needed,
             },
-            e::EngineEvent::SamplesDiscarded { row, reason } => Self::SamplesDiscarded {
+            e::EngineEvent::SamplesDiscarded { row, count, reason } => Self::SamplesDiscarded {
                 row,
+                count,
                 reason: reason.into(),
             },
             e::EngineEvent::SavingRow { row } => Self::SavingRow { row },
@@ -711,6 +760,37 @@ impl From<e::EngineEvent> for EngineEvent {
             },
             e::EngineEvent::Fatal => Self::Fatal,
             e::EngineEvent::Shutdown => Self::Shutdown,
+            e::EngineEvent::CommandAnswered { number, rejection } => Self::CommandAnswered {
+                number,
+                rejection: rejection.map(Into::into),
+            },
+            e::EngineEvent::CaptureStateChanged {
+                place,
+                current_row,
+                paused,
+            } => Self::CaptureStateChanged {
+                place: place.into(),
+                current_row,
+                paused,
+            },
+            e::EngineEvent::ReviewListChanged { rows } => Self::ReviewListChanged {
+                rows: rows.into_iter().map(Into::into).collect(),
+            },
+            e::EngineEvent::FlagUnchanged { row, reason } => Self::FlagUnchanged {
+                row,
+                reason: reason.into(),
+            },
+            e::EngineEvent::SessionSummary {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            } => Self::SessionSummary {
+                collection,
+                captured,
+                elapsed_ms,
+                chain_captured,
+            },
         }
     }
 }
@@ -823,17 +903,21 @@ impl CaptureEngine {
             ),
         }
     }
-    pub fn end_session(&self) -> Result<(), EngineError> {
-        self.engine.end_session().map_err(Into::into)
+    /// Use the same monotonically increasing number source as `command`.
+    /// Keep entries until `InteractionsAnswered` confirms the write.
+    pub fn record_interactions(
+        &self,
+        number: u64,
+        entries: Vec<Interaction>,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .record_interactions(number, entries.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
     }
-    pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
-        self.engine.save_row(row).map_err(Into::into)
-    }
-    pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
-        self.engine.retake_sample(row, index).map_err(Into::into)
-    }
-    pub fn trigger(&self) -> Result<(), EngineError> {
-        self.engine.trigger().map_err(Into::into)
+    pub fn command(&self, number: u64, command: CaptureCommand) -> Result<(), EngineError> {
+        self.engine
+            .command(number, command.into())
+            .map_err(Into::into)
     }
     pub fn shutdown(&self) -> Result<(), EngineError> {
         self.engine.shutdown().map_err(Into::into)
@@ -930,5 +1014,39 @@ mod controls {
             )
         }))
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod capture_boundary_tests {
+    use super::*;
+    #[test]
+    fn forwards_numbered_answers_and_discard_counts() {
+        let answer: EngineEvent = e::EngineEvent::CommandAnswered {
+            number: 92,
+            rejection: Some(e::Rejection::Paused),
+        }
+        .into();
+        assert!(matches!(
+            answer,
+            EngineEvent::CommandAnswered {
+                number: 92,
+                rejection: Some(Rejection::Paused)
+            }
+        ));
+        let discard: EngineEvent = e::EngineEvent::SamplesDiscarded {
+            row: 7,
+            count: 2,
+            reason: e::DiscardReason::Paused,
+        }
+        .into();
+        assert!(matches!(
+            discard,
+            EngineEvent::SamplesDiscarded {
+                row: 7,
+                count: 2,
+                reason: DiscardReason::Paused
+            }
+        ));
     }
 }

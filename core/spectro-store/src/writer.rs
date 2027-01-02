@@ -1,3 +1,5 @@
+#[path = "interactions.rs"]
+pub mod interactions;
 use crate::path_check::{FileIdentity, ownership, sidecar};
 use crate::{APPLICATION_ID, CommitOutcome, DEVELOPMENT_VERSION, Error, Reader, Result, SCHEMA};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
@@ -281,6 +283,10 @@ impl Writer {
         observe(SaveStep::CreatePublished);
         Self::open_owned(&path, owner)
     }
+    #[cfg(feature = "test-controls")]
+    pub fn fail_reader_connections(refuse: bool) {
+        crate::reader::REFUSE_CONNECTIONS.with(|flag| flag.set(refuse));
+    }
     pub fn reader(&self) -> Result<Reader> {
         Reader::connect(self.identity.clone())
     }
@@ -424,7 +430,7 @@ impl Writer {
         elapsed_ms: i64,
         guard_count: i64,
         at: &str,
-    ) -> Result<()> {
+    ) -> Result<crate::CaptureSummary> {
         self.identity.check()?;
         verify(&self.connection)?;
         let tx = self
@@ -432,6 +438,8 @@ impl Writer {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         self.identity.check()?;
         if tx.execute("UPDATE session SET status='ended',elapsed_ms=?2,guard_count=?3,ended_at=?4 WHERE id=?1 AND status='active'",params![id,elapsed_ms,guard_count,at])? != 1 { return Err(Error::NotFound); }
+        tx.execute("UPDATE collection SET remembered_in_review=0 WHERE id=(SELECT collection_id FROM session WHERE id=?1)", [id])?;
+        let summary = capture_summary(&tx, id)?;
         match tx.commit() {
             Ok(()) => self.identity.check().map_err(|_| Error::CommittedFileMoved),
             Err(source) => {
@@ -451,13 +459,184 @@ impl Writer {
                 }
                 Err(Error::Commit { outcome, source })
             }
+        }?;
+        Ok(summary)
+    }
+    fn take_faults(&mut self) -> (Option<SaveStep>, Option<bool>) {
+        #[cfg(feature = "test-controls")]
+        {
+            (
+                self.fail_at.take(),
+                self.commit_fault
+                    .take()
+                    .map(|f| f == CommitFault::AfterCommit),
+            )
+        }
+        #[cfg(not(feature = "test-controls"))]
+        {
+            (None, None)
         }
     }
-    pub fn save_set(&mut self, input: &Reading, elapsed_ms: i64) -> Result<i64> {
-        #[cfg(feature = "test-controls")]
-        let fail_at = self.fail_at.take();
-        #[cfg(not(feature = "test-controls"))]
-        let fail_at = None;
+    fn queue_write(
+        &mut self,
+        session_id: i64,
+        elapsed_ms: i64,
+        at: &str,
+        write: impl FnOnce(&Transaction<'_>, &Session, Option<SaveStep>) -> Result<Remember>,
+    ) -> Result<WriteProgress> {
+        let (fail_at, commit_fault) = self.take_faults();
+        self.identity.check()?;
+        verify(&self.connection)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.identity.check()?;
+        let session = active_session(&tx, session_id, elapsed_ms)?;
+        let before = progress_stamp(&tx, session_id)?;
+        let target = write(&tx, &session, fail_at)?;
+        let mut progress = finish_progress(&tx, &session, elapsed_ms, at, target, fail_at)?;
+        let summary = if progress.status == SessionStatus::Complete {
+            Some(capture_summary(&tx, session_id)?)
+        } else {
+            None
+        };
+        let after = progress_stamp(&tx, session_id)?;
+        fault(fail_at, SaveStep::BeforeCommit)?;
+        commit_checked(
+            tx,
+            &self.identity,
+            CommitProbe::Progress {
+                session: session_id,
+                before,
+                after,
+            },
+            commit_fault,
+        )?;
+        progress.summary = summary;
+        Ok(progress)
+    }
+    pub fn set_aside(
+        &mut self,
+        session: i64,
+        item: i64,
+        cause: SetAsideCause,
+        samples: &[Sample],
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
+            let (state, settled) = item_state(tx, session, item)?;
+            let selected: bool = tx.query_row("SELECT remembered_in_review AND remembered_item_id=?2 FROM collection WHERE id=?1", params![session.collection_id,item], |r| r.get::<_,Option<bool>>(0))?.unwrap_or(false);
+            if !(state == "pending" && !settled || state == "set_aside" && selected) { return Err(Error::WrongItemState); }
+            if cause == SetAsideCause::FlaggedAfterCapture {
+                return Err(Error::InvalidSet("after-capture flag requires a reading"));
+            }
+            if samples.len() > usize::from(session.samples_per_row) {
+                return Err(Error::InvalidSet("sample count"));
+            }
+            for sample in samples {
+                if sample.raw_payload.is_some() { return Err(Error::RawPayloadUnsupported); }
+                if !modes(&sample.values)?.contains(session.scan_mode.as_str()) {
+                    return Err(Error::InvalidSet("session scan mode"));
+                }
+            }
+            tx.execute("INSERT INTO attempt(session_id,item_id,outcome,cause,occurred_at) VALUES(?1,?2,'set_aside',?3,?4)", params![session.id,item,cause.as_str(),at])?;
+            let attempt = tx.last_insert_rowid();
+            fault(fail_at, SaveStep::Attempt)?;
+            for (ordinal, sample) in samples.iter().enumerate() {
+                tx.execute("INSERT INTO sample(attempt_id,ordinal,measured_at) VALUES(?1,?2,?3)", params![attempt,(ordinal+1) as i64,sample.measured_at])?;
+                let id = tx.last_insert_rowid();
+                fault(fail_at, SaveStep::Sample(ordinal))?;
+                for (j, value) in sample.values.iter().enumerate() {
+                    write_value(tx,id,value,true)?;
+                    fault(fail_at, SaveStep::SampleValue(ordinal,j))?;
+                }
+            }
+            tx.execute("UPDATE item SET state='set_aside',settled=0 WHERE id=?1", [item])?;
+            fault(fail_at, SaveStep::ItemState)?;
+            Ok(if state == "set_aside" { Remember::Review(None) } else { Remember::Next(item) })
+        })
+    }
+    pub fn flag_after_capture(
+        &mut self,
+        session: i64,
+        item: i64,
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
+            require_item(tx, session, item, "captured", false)?;
+            if tx.execute("UPDATE reading SET is_current=0 WHERE item_id=?1 AND is_current=1", [item])? != 1 {
+                return Err(Error::WrongItemState);
+            }
+            fault(fail_at, SaveStep::Reading)?;
+            tx.execute("INSERT INTO attempt(session_id,item_id,outcome,cause,occurred_at) VALUES(?1,?2,'set_aside','flagged_after_capture',?3)", params![session.id,item,at])?;
+            fault(fail_at, SaveStep::Attempt)?;
+            tx.execute("UPDATE item SET state='set_aside',settled=0 WHERE id=?1", [item])?;
+            fault(fail_at, SaveStep::ItemState)?;
+            Ok(Remember::Keep)
+        })
+    }
+    pub fn skip_pending(
+        &mut self,
+        session: i64,
+        item: i64,
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, _| {
+            require_item(tx, session, item, "pending", false)?;
+            Ok(Remember::Next(item))
+        })
+    }
+    pub fn choose_review(
+        &mut self,
+        session: i64,
+        item: Option<i64>,
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, _| {
+            if let Some(item) = item
+                && item_state(tx, session, item)?.0 != "set_aside"
+            {
+                return Err(Error::WrongItemState);
+            }
+            Ok(item.map_or(Remember::Keep, |id| Remember::Review(Some(id))))
+        })
+    }
+    pub fn leave_set_aside(
+        &mut self,
+        session: i64,
+        item: i64,
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
+            require_item(tx, session, item, "set_aside", false)?;
+            tx.execute("UPDATE item SET settled=1 WHERE id=?1", [item])?;
+            fault(fail_at, SaveStep::ItemState)?;
+            let selected = tx.query_row("SELECT remembered_in_review AND remembered_item_id=?2 FROM collection WHERE id=?1", params![session.collection_id,item], |r| r.get::<_,Option<bool>>(0))?.unwrap_or(false);
+            Ok(if selected { Remember::Review(None) } else { Remember::Keep })
+        })
+    }
+    pub fn leave_all_set_aside(
+        &mut self,
+        session: i64,
+        elapsed_ms: i64,
+        at: &str,
+    ) -> Result<WriteProgress> {
+        self.queue_write(session, elapsed_ms, at, |tx, session, fail_at| {
+            let selected: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM collection c JOIN item i ON i.id=c.remembered_item_id WHERE c.id=?1 AND c.remembered_in_review=1 AND i.state='set_aside' AND i.settled=0)", [session.collection_id], |r| r.get(0))?;
+            if tx.execute("UPDATE item SET settled=1 WHERE collection_id=?1 AND state='set_aside' AND settled=0", [session.collection_id])? == 0 {
+                return Err(Error::WrongItemState);
+            }
+            fault(fail_at, SaveStep::ItemState)?;
+            Ok(if selected { Remember::Review(None) } else { Remember::Keep })
+        })
+    }
+    pub fn save_set(&mut self, input: &Reading, elapsed_ms: i64) -> Result<SavedSet> {
+        let (fail_at, commit_fault) = self.take_faults();
         self.identity.check()?;
         verify(&self.connection)?;
         if input.samples.iter().any(|s| s.raw_payload.is_some()) {
@@ -468,6 +647,11 @@ impl Writer {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         self.identity.check()?;
+        let session = active_session(
+            &tx,
+            input.session_id.ok_or(Error::SessionNotActive)?,
+            elapsed_ms,
+        )?;
         if tx
             .query_row(
                 "SELECT 1 FROM reading WHERE item_id=?1 AND is_current=1",
@@ -479,15 +663,17 @@ impl Writer {
         {
             return Err(Error::CurrentReadingExists);
         }
-        let (collection_id,count,mode,old_elapsed):(i64,i64,String,i64)=tx.query_row("SELECT s.collection_id,s.samples_per_row,s.scan_mode,s.elapsed_ms FROM session s JOIN item i ON i.collection_id=s.collection_id WHERE s.id=?1 AND i.id=?2 AND s.status='active'",params![input.session_id,input.item_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-        if input.samples.len() as i64 != count
-            || !input.values.iter().any(|v| v.scan_mode == mode)
-            || elapsed_ms < old_elapsed
+        let state = item_state(&tx, &session, input.item_id)?;
+        if state.0 == "captured" {
+            return Err(Error::WrongItemState);
+        }
+        let count = i64::from(session.samples_per_row);
+        let mode = &session.scan_mode;
+        if input.samples.len() as i64 != count || !input.values.iter().any(|v| v.scan_mode == *mode)
         {
             return Err(Error::InvalidSet("session settings or elapsed time"));
         }
-        let session_device = tx.query_row("SELECT device_kind,device_model,device_serial,device_firmware FROM session WHERE id=?1",[input.session_id],|r|Ok(DeviceSnapshot {kind:r.get(0)?,model:r.get(1)?,serial:r.get(2)?,firmware:r.get(3)?}))?;
-        if session_device != input.device {
+        if session.device != input.device {
             return Err(Error::InvalidSet("session device differs"));
         }
         let sequence: i64 = tx.query_row(
@@ -527,53 +713,32 @@ impl Writer {
             [input.item_id],
         )?;
         fault(fail_at, SaveStep::ItemState)?;
-        tx.execute(
-            "UPDATE session SET elapsed_ms=?2 WHERE id=?1",
-            params![input.session_id, elapsed_ms],
+        // Only a review scans a row that was set aside. The stored mark can outlive its review.
+        let target = if state.0 == "set_aside" {
+            Remember::Review(None)
+        } else {
+            Remember::Next(input.item_id)
+        };
+        let mut progress = finish_progress(
+            &tx,
+            &session,
+            elapsed_ms,
+            &input.recorded_at,
+            target,
+            fail_at,
         )?;
-        fault(fail_at, SaveStep::Elapsed)?;
-        let position: i64 = tx.query_row(
-            "SELECT position FROM item WHERE id=?1",
-            [input.item_id],
-            |r| r.get(0),
-        )?;
-        let next:Option<i64>=tx.query_row("SELECT id FROM item WHERE collection_id=?1 AND state='pending' ORDER BY CASE WHEN (position,id)>(?2,?3) THEN 0 ELSE 1 END,position,id LIMIT 1",params![collection_id,position,input.item_id],|r|r.get(0)).optional()?;
-        tx.execute(
-            "UPDATE collection SET remembered_item_id=?2,remembered_in_review=0 WHERE id=?1",
-            params![collection_id, next],
-        )?;
-        fault(fail_at, SaveStep::RememberedRow)?;
-        // A row set aside without a decision still needs one before the run is over.
-        let undecided: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM item WHERE collection_id=?1 AND state='set_aside' AND settled=0)",
-            [collection_id],
-            |r| r.get(0),
-        )?;
-        if next.is_none() && !undecided {
-            tx.execute(
-                "UPDATE session SET status='complete',ended_at=?2 WHERE id=?1",
-                params![input.session_id, input.recorded_at],
-            )?;
-        }
-        fault(fail_at, SaveStep::Completion)?;
+        let summary = if progress.status == SessionStatus::Complete {
+            Some(capture_summary(&tx, session.id)?)
+        } else {
+            None
+        };
         fault(fail_at, SaveStep::BeforeCommit)?;
-        #[cfg(feature = "test-controls")]
-        if let Some(fault) = self.commit_fault.take() {
-            if fault == CommitFault::AfterCommit {
-                if let Err(source) = tx.commit() {
-                    return Err(commit_error(&self.identity, "reading", id, source));
-                }
-            } else {
-                drop(tx);
-            }
-            let source = rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
-                None,
-            );
-            return Err(commit_error(&self.identity, "reading", id, source));
-        }
-        commit(tx, &self.identity, "reading", id)?;
-        Ok(id)
+        commit_checked(tx, &self.identity, CommitProbe::Reading(id), commit_fault)?;
+        progress.summary = summary;
+        Ok(SavedSet {
+            reading_id: id,
+            progress,
+        })
     }
 }
 fn build(path: &Path, _refuse_schema: bool) -> Result<()> {
@@ -922,4 +1087,224 @@ impl Drop for WriterConnection {
     fn drop(&mut self) {
         *self.identity.deferred_writer.lock().unwrap() = self.inner.take();
     }
+}
+
+#[derive(Clone, Copy)]
+enum Remember {
+    Next(i64),
+    Review(Option<i64>),
+    Keep,
+}
+fn active_session(tx: &Transaction<'_>, id: i64, elapsed_ms: i64) -> Result<Session> {
+    let session = crate::reader::read_session(tx, id).map_err(|e| match e {
+        Error::Sql(rusqlite::Error::QueryReturnedNoRows) => Error::SessionNotActive,
+        other => other,
+    })?;
+    if session.status != SessionStatus::Active {
+        return Err(Error::SessionNotActive);
+    }
+    if elapsed_ms < session.elapsed_ms {
+        return Err(Error::InvalidSet("elapsed time went backwards"));
+    }
+    Ok(session)
+}
+fn item_state(tx: &Transaction<'_>, session: &Session, item: i64) -> Result<(String, bool)> {
+    tx.query_row(
+        "SELECT state,settled FROM item WHERE id=?1 AND collection_id=?2",
+        params![item, session.collection_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?
+    .ok_or(Error::WrongItemState)
+}
+fn require_item(
+    tx: &Transaction<'_>,
+    session: &Session,
+    item: i64,
+    state: &str,
+    settled: bool,
+) -> Result<()> {
+    let found = item_state(tx, session, item)?;
+    if found.0 != state || found.1 != settled {
+        return Err(Error::WrongItemState);
+    }
+    Ok(())
+}
+fn next_row(tx: &Transaction<'_>, collection: i64, after: i64) -> Result<Option<i64>> {
+    let position: i64 = tx.query_row("SELECT position FROM item WHERE id=?1", [after], |r| {
+        r.get(0)
+    })?;
+    Ok(tx.query_row("SELECT id FROM item WHERE collection_id=?1 AND state='pending' ORDER BY CASE WHEN (position,id)>(?2,?3) THEN 0 ELSE 1 END,position,id LIMIT 1",params![collection,position,after],|r|r.get(0)).optional()?)
+}
+fn finish_progress(
+    tx: &Transaction<'_>,
+    session: &Session,
+    elapsed_ms: i64,
+    at: &str,
+    target: Remember,
+    fail_at: Option<SaveStep>,
+) -> Result<WriteProgress> {
+    tx.execute(
+        "UPDATE session SET elapsed_ms=?2 WHERE id=?1",
+        params![session.id, elapsed_ms],
+    )?;
+    fault(fail_at, SaveStep::Elapsed)?;
+    let (pending,undecided):(bool,bool)=tx.query_row("SELECT EXISTS(SELECT 1 FROM item WHERE collection_id=?1 AND state='pending'),EXISTS(SELECT 1 FROM item WHERE collection_id=?1 AND state='set_aside' AND settled=0)",[session.collection_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (mut remembered, mut review) = match target {
+        Remember::Next(after) => {
+            let next = next_row(tx, session.collection_id, after)?;
+            (next, false)
+        }
+        Remember::Review(Some(item)) => (Some(item), true),
+        Remember::Review(None) => (
+            tx.query_row(
+                "SELECT remembered_item_id FROM collection WHERE id=?1",
+                [session.collection_id],
+                |r| r.get(0),
+            )?,
+            false,
+        ),
+        Remember::Keep => {
+            let (item, review): (Option<i64>, bool) = tx.query_row(
+                "SELECT remembered_item_id,remembered_in_review FROM collection WHERE id=?1",
+                [session.collection_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let aside = item
+                .map(|id| {
+                    tx.query_row(
+                        "SELECT state='set_aside' FROM item WHERE id=?1",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                })
+                .transpose()?
+                .unwrap_or(false);
+            (item, review && aside)
+        }
+    };
+    let complete = !pending && !undecided;
+    if complete {
+        remembered = None;
+        review = false;
+    }
+    tx.execute(
+        "UPDATE collection SET remembered_item_id=?2 WHERE id=?1",
+        params![session.collection_id, remembered],
+    )?;
+    // Clearing the row fires the old file's forget-review trigger; set the mark afterwards.
+    tx.execute(
+        "UPDATE collection SET remembered_in_review=?2 WHERE id=?1",
+        params![session.collection_id, review],
+    )?;
+    fault(fail_at, SaveStep::RememberedRow)?;
+    if complete {
+        tx.execute(
+            "UPDATE session SET status='complete',ended_at=?2 WHERE id=?1",
+            params![session.id, at],
+        )?;
+    }
+    fault(fail_at, SaveStep::Completion)?;
+    Ok(WriteProgress {
+        summary: None,
+        status: if complete {
+            SessionStatus::Complete
+        } else {
+            SessionStatus::Active
+        },
+        remembered_item_id: remembered,
+    })
+}
+
+pub(crate) fn progress_stamp(c: &Connection, session: i64) -> Result<Vec<rusqlite::types::Value>> {
+    Ok(c.query_row(
+        "SELECT s.status,s.elapsed_ms,s.ended_at,c.remembered_item_id,c.remembered_in_review,
+        (SELECT count(*) FROM item WHERE collection_id=c.id AND state='pending'),
+        (SELECT count(*) FROM item WHERE collection_id=c.id AND state='set_aside' AND settled=0)
+        FROM session s JOIN collection c ON c.id=s.collection_id WHERE s.id=?1",
+        [session],
+        |r| {
+            (0..7)
+                .map(|i| r.get(i))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        },
+    )?)
+}
+enum CommitProbe {
+    Reading(i64),
+    Progress {
+        session: i64,
+        before: Vec<rusqlite::types::Value>,
+        after: Vec<rusqlite::types::Value>,
+    },
+}
+impl CommitProbe {
+    fn saved(&self, identity: &Arc<FileIdentity>) -> Result<bool> {
+        let reader = Reader::connect(identity.clone())?;
+        match self {
+            Self::Reading(id) => reader.exists("reading", *id),
+            Self::Progress {
+                session,
+                before,
+                after,
+            } => Ok(before != after && reader.progress_stamp(*session)? == *after),
+        }
+    }
+}
+fn checked_commit_error(
+    identity: &Arc<FileIdentity>,
+    probe: &CommitProbe,
+    source: rusqlite::Error,
+) -> Error {
+    if identity.check().is_err() {
+        return Error::FileMovedDuringCommit;
+    }
+    let outcome = if probe.saved(identity).unwrap_or(false) {
+        CommitOutcome::Saved
+    } else {
+        unseen(&source)
+    };
+    if identity.check().is_err() {
+        return Error::FileMovedDuringCommit;
+    }
+    Error::Commit { outcome, source }
+}
+fn commit_checked(
+    tx: Transaction<'_>,
+    identity: &Arc<FileIdentity>,
+    probe: CommitProbe,
+    injected: Option<bool>,
+) -> Result<()> {
+    if let Some(after) = injected {
+        if after {
+            tx.commit()
+                .map_err(|source| checked_commit_error(identity, &probe, source))?;
+        } else {
+            drop(tx);
+        }
+        let source = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
+            None,
+        );
+        return Err(checked_commit_error(identity, &probe, source));
+    }
+    tx.commit()
+        .map_err(|source| checked_commit_error(identity, &probe, source))?;
+    observe(SaveStep::AfterCommit);
+    identity.check().map_err(|_| Error::CommittedFileMoved)
+}
+
+pub(crate) fn capture_summary(
+    connection: &Connection,
+    session: i64,
+) -> Result<crate::CaptureSummary> {
+    Ok(connection.query_row("WITH RECURSIVE chain(id,previous_session_id,elapsed_ms) AS (
+        SELECT id,previous_session_id,elapsed_ms FROM session WHERE id=?1 UNION
+        SELECT s.id,s.previous_session_id,s.elapsed_ms FROM session s JOIN chain c ON s.id=c.previous_session_id)
+        SELECT (SELECT count(*) FROM item WHERE collection_id=s.collection_id AND state='captured'),
+        (SELECT sum(elapsed_ms) FROM chain),
+        (SELECT count(DISTINCT r.item_id) FROM reading r JOIN item i ON i.id=r.item_id WHERE r.session_id IN (SELECT id FROM chain) AND i.state='captured')
+        FROM session s WHERE s.id=?1", [session], |r| Ok(crate::CaptureSummary {
+            captured: r.get(0)?, elapsed_ms: r.get(1)?, chain_captured: r.get(2)?,
+        }))?)
 }

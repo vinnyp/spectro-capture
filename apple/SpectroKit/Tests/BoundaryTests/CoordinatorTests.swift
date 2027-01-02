@@ -14,7 +14,7 @@ private final class Probe<Value: Sendable>: Sendable {
         let value = values.withLock { $0.removeFirst() }
         if let event = value as? EngineEvent {
             switch event {
-            case .preflightReport, .captureStarted, .captureRefused, .sampleAccepted, .samplesDiscarded, .savingRow: return try next()
+            case .commandAnswered, .captureStateChanged, .reviewListChanged, .sessionSummary, .preflightReport, .captureStarted, .captureRefused, .sampleAccepted, .samplesDiscarded, .savingRow: return try next()
             default: break
             }
         }
@@ -77,7 +77,7 @@ private final class Harness {
         guard case .sessionStarted = try events.next() else { throw Failure.wrongEvent }
         fake.setSilent(true)
         if block { fake.block(.measure) }
-        try engine.trigger()
+        try engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         guard case let .triggerAccepted(connection, operation) = try events.next() else { throw Failure.wrongEvent }
         XCTAssertTrue(connection == c)
         _ = try call(.measure, returned: !block)
@@ -95,7 +95,7 @@ final class CoordinatorTests: XCTestCase {
     func testSilentMeasurementRejectsImmediately() throws {
         let h = Harness(); _ = try h.scan()
         for _ in 0..<5 {
-            try h.engine.trigger()
+            try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
             XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .scanInFlight))
         }
         XCTAssertTrue(h.fake.requests.filter { $0.call == .measure }.count == 1)
@@ -109,7 +109,7 @@ final class CoordinatorTests: XCTestCase {
         try h.engine.connect(device: "user", initiator: .user)
         XCTAssertTrue(try h.events.next() == .connectSuperseded(connection: old))
         h.clock.advance(1_999_999_999)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .noSession))
         h.clock.advance(1)
         guard case let .connecting(new, _) = try h.events.next() else { throw Failure.wrongEvent }
@@ -145,34 +145,34 @@ final class CoordinatorTests: XCTestCase {
         try h.engine.disconnect()
         XCTAssertTrue(try h.events.next() == .halted(cause: .disconnected))
         XCTAssertTrue(try h.events.next() == .disconnected)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .sessionHalted))
     }
     func testLivenessDeadlineIsExact() throws {
         let h = Harness(); _ = try h.scan()
         h.clock.advance(9_999_999_999)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .scanInFlight))
         h.clock.advance(1)
         XCTAssertTrue(try h.events.next() == .halted(cause: .deviceNotResponding))
     }
     func testLateOldResultDoesNotChangeState() throws {
         let h = Harness(); let (c, o) = try h.scan()
-        try h.engine.endSession()
+        try h.engine.command(number: captureCommandNumber(), command: .end)
         XCTAssertTrue(try h.events.next() == .sessionEnded)
         h.fake.emit(DeviceEvent(connection: c, operation: o, kind: .measured(measurement: Measurement(identity: FakeDevice.identity, modes: [ModeReading(condition: .m0, spectrum: Spectrum(startNm: 400, stepNm: 10, reflectances: [0.2, 0.3, 0.4]), color: nil)], rawPayload: nil))))
         XCTAssertTrue(try h.events.next() == .staleResult(connection: c, operation: o))
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .noSession))
     }
     func testBlockedForeignMeasureStillRejectsAndShutsDownTwice() throws {
         let h = Harness(); _ = try h.scan(block: true)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .scanInFlight))
         try h.engine.shutdown()
         XCTAssertTrue(try h.events.next() == .shutdown)
         try h.engine.shutdown()
-        XCTAssertThrowsError(try h.engine.trigger()) { XCTAssertTrue($0 is EngineError) }
+        XCTAssertThrowsError(try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))) { XCTAssertTrue($0 is EngineError) }
         h.fake.releaseCalls()
     }
     func testSwiftFakePassesRustConformanceSuite() {
@@ -184,7 +184,7 @@ final class CoordinatorTests: XCTestCase {
         let h = Harness(); _ = try h.connect()
         try h.start(); _ = try h.events.next()
         h.fake.setUnexpectedError(true)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         guard case .triggerAccepted = try h.events.next() else { throw Failure.wrongEvent }
         XCTAssertTrue(try h.events.next() == .halted(cause: .device(error: .UnrecognizedDeviceError)))
     }
@@ -210,7 +210,7 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertTrue(try h.events.next() == .disconnected)
         _ = try h.call(.disconnect, returned: false)
         try h.engine.connect(device: "a", initiator: .user)
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .noSession))
         XCTAssertEqual(h.fake.requests.filter { $0.call == .connect }.count, 1)
         h.fake.releaseCalls()
@@ -241,18 +241,18 @@ final class CoordinatorTests: XCTestCase {
     }
     func testOldMeasurementCannotConsumeLaterSessionsScan() throws {
         let h = Harness(); let (c, old) = try h.scan()
-        try h.engine.endSession()
+        try h.engine.command(number: captureCommandNumber(), command: .end)
         XCTAssertTrue(try h.events.next() == .sessionEnded)
         let cancel = try h.call(.cancel, returned: true)
         XCTAssertEqual(cancel.operation, old)
         try h.start(); _ = try h.events.next()
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         guard case let .triggerAccepted(_, current) = try h.events.next() else { throw Failure.wrongEvent }
         _ = try h.call(.measure, returned: true)
         let value = Measurement(identity: FakeDevice.identity, modes: [], rawPayload: nil)
         h.fake.emit(DeviceEvent(connection: c, operation: old, kind: .measured(measurement: value)))
         XCTAssertTrue(try h.events.next() == .staleResult(connection: c, operation: old))
-        try h.engine.trigger()
+        try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
         XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .scanInFlight))
         h.fake.emit(DeviceEvent(connection: c, operation: current, kind: .measured(measurement: value)))
         guard case let .measurement(_, operation, _) = try h.events.next() else { throw Failure.wrongEvent }
@@ -267,7 +267,7 @@ final class CoordinatorTests: XCTestCase {
             if disconnect { XCTAssertTrue(try h.events.next() == .disconnected) }
             h.fake.emit(DeviceEvent(connection: c, operation: o, kind: .measured(measurement: Measurement(identity: FakeDevice.identity, modes: [], rawPayload: nil))))
             XCTAssertTrue(try h.events.next() == .staleResult(connection: c, operation: o))
-            try h.engine.trigger()
+            try h.engine.command(number: captureCommandNumber(), command: .trigger(row: 1))
             XCTAssertTrue(try h.events.next() == .triggerRejected(reason: .sessionHalted))
         }
     }
@@ -289,3 +289,6 @@ final class CoordinatorTests: XCTestCase {
     }
 
 }
+
+private let commandNumbers = Mutex<UInt64>(0)
+private func captureCommandNumber() -> UInt64 { commandNumbers.withLock { $0 += 1; return $0 } }
