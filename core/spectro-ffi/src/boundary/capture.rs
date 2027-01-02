@@ -75,7 +75,16 @@ values!(
     Unknown,
     InTheMovedFile
 );
-values!(DiscardReason, e::DiscardReason, Sleep, Halted, Ended);
+values!(
+    DiscardReason,
+    e::DiscardReason,
+    Sleep,
+    Halted,
+    Ended,
+    Paused,
+    Review,
+    Settled
+);
 values!(
     Check,
     p::Check,

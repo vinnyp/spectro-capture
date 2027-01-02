@@ -11,7 +11,7 @@ import SystemSeams
     func startCapture(collection: Int64, facts: ShellFacts) throws
     func saveRow(row: Int64) throws
     func retakeSample(row: Int64, index: UInt8) throws
-    func trigger() throws
+    func trigger(row: Int64) throws
     func loadCollection(id: Int64) throws
     func createCollection(name: String, rows: [NewItem]) throws
     func systemWillSleep() throws
@@ -216,7 +216,8 @@ extension CaptureEngine: CaptureEngineCalling {}
         if let lockoutUntil, now() < lockoutUntil {
             cues.play(.pressRejected); return
         }
-        invoke { try engine.trigger() }
+        guard let row = currentRowID else { return }
+        invoke { try engine.trigger(row: row) }
     }
     public func saveAndContinue() {
         guard scanAvailable, let row = currentRowID else { return }

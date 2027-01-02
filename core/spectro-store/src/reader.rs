@@ -31,8 +31,14 @@ pub struct Reader {
     connection: Connection,
     identity: Arc<FileIdentity>,
 }
+#[cfg(feature = "test-controls")]
+thread_local! { pub(crate) static REFUSE_CONNECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl Reader {
     pub(crate) fn connect(identity: Arc<FileIdentity>) -> Result<Self> {
+        #[cfg(feature = "test-controls")]
+        if REFUSE_CONNECTIONS.with(|refuse| refuse.get()) {
+            return Err(crate::Error::NoPermission);
+        }
         identity.check()?;
         let connection =
             Connection::open_with_flags(&identity.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -135,21 +141,7 @@ impl Reader {
     /// Completion figures from one snapshot, including every resumed predecessor.
     pub fn capture_summary(&self, session: i64) -> Result<CaptureSummary> {
         self.identity.check()?;
-        let summary = self.connection.query_row(
-            "WITH RECURSIVE chain(id,previous_session_id,elapsed_ms) AS (
-                SELECT id,previous_session_id,elapsed_ms FROM session WHERE id=?1
-                UNION
-                SELECT s.id,s.previous_session_id,s.elapsed_ms FROM session s
-                JOIN chain c ON s.id=c.previous_session_id
-            )
-            SELECT
-                (SELECT count(*) FROM item WHERE collection_id=s.collection_id AND state='captured'),
-                (SELECT sum(elapsed_ms) FROM chain),
-                (SELECT count(DISTINCT item_id) FROM reading WHERE session_id IN (SELECT id FROM chain))
-            FROM session s WHERE s.id=?1",
-            [session],
-            |r| Ok(CaptureSummary { captured: r.get(0)?, elapsed_ms: r.get(1)?, chain_captured: r.get(2)? }),
-        )?;
+        let summary = crate::writer::capture_summary(&self.connection, session)?;
         self.identity.check()?;
         Ok(summary)
     }

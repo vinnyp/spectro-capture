@@ -39,9 +39,10 @@ final class CaptureSessionTests: XCTestCase {
         guard case let .captureStarted(_, collection, resumed, row, needed) = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
         XCTAssertEqual(collection, id); XCTAssertFalse(resumed); XCTAssertEqual(needed, 3)
         guard case .sessionStarted = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
+        guard let row else { throw CaptureFailure.wrongEvent }
         for accepted in 1...3 {
             let scheduled = clock.scheduledTasks()
-            try engine.trigger()
+            try engine.trigger(row: row)
             guard case .triggerAccepted = try events.next(clock: clock) else { throw CaptureFailure.wrongEvent }
             let deadline = ContinuousClock.now + .seconds(20)
             while clock.scheduledTasks() < scheduled + 2 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0) }

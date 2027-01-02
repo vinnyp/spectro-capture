@@ -91,6 +91,7 @@ impl Clock for TestClock {
     }
 }
 struct Harness {
+    current: std::cell::Cell<i64>,
     engine: Engine,
     clock: Arc<TestClock>,
     scheduled: mpsc::Receiver<Duration>,
@@ -159,6 +160,7 @@ impl Harness {
                 .unwrap();
         }
         let h = Self {
+            current: std::cell::Cell::new(1),
             engine,
             clock,
             scheduled,
@@ -174,13 +176,41 @@ impl Harness {
         );
         h
     }
+    fn raw_existing(&self) -> EngineEvent {
+        loop {
+            let event = self.events.recv_timeout(GUARD).unwrap();
+            if !matches!(
+                event,
+                EngineEvent::CommandAnswered { .. }
+                    | EngineEvent::CaptureStateChanged { .. }
+                    | EngineEvent::ReviewListChanged { .. }
+                    | EngineEvent::SessionSummary { .. }
+            ) {
+                return event;
+            }
+        }
+    }
     fn next(&self) -> EngineEvent {
         loop {
             let event = self
                 .events
                 .recv_timeout(GUARD)
                 .expect("engine did not answer");
-            if !matches!(event, EngineEvent::CommandRejected { .. }) {
+            if let EngineEvent::RowSaved {
+                next_row: Some(row),
+                ..
+            } = &event
+            {
+                self.current.set(*row);
+            }
+            if !matches!(
+                event,
+                EngineEvent::CommandRejected { .. }
+                    | EngineEvent::CommandAnswered { .. }
+                    | EngineEvent::CaptureStateChanged { .. }
+                    | EngineEvent::ReviewListChanged { .. }
+                    | EngineEvent::SessionSummary { .. }
+            ) {
                 return event;
             }
         }
@@ -231,10 +261,11 @@ impl Harness {
         };
         assert_eq!(samples_needed, needed);
         assert!(matches!(self.next(), EngineEvent::SessionStarted { .. }));
-        (session, current_row)
+        self.current.set(current_row.unwrap());
+        (session, current_row.unwrap())
     }
     fn press(&self) -> (ConnectionId, OperationId) {
-        self.engine.trigger().unwrap();
+        self.engine.trigger(self.current.get(), number()).unwrap();
         let EngineEvent::TriggerAccepted {
             connection,
             operation,
@@ -296,7 +327,7 @@ impl Harness {
         color
     }
     fn confirm(&self, row: i64) {
-        self.engine.save_row(row).unwrap();
+        self.engine.save_row(row, number()).unwrap();
         assert_eq!(self.next(), EngineEvent::SavingRow { row });
     }
     fn quit(&self) {
@@ -307,7 +338,7 @@ impl Harness {
         }
         assert_eq!(event, EngineEvent::ReadyToQuit);
         self.engine.prepare_to_quit().unwrap();
-        self.engine.trigger().unwrap();
+        self.engine.trigger(self.current.get(), number()).unwrap();
         assert_eq!(
             self.next(),
             EngineEvent::TriggerRejected {
@@ -351,7 +382,7 @@ fn exact_scan_order_commits_before_confirmation_and_completes() {
     for n in 1..=3 {
         let (c, o) = h.press();
         for _ in 0..5 {
-            h.engine.trigger().unwrap();
+            h.engine.trigger(h.current.get(), number()).unwrap();
             assert_eq!(
                 h.next(),
                 EngineEvent::TriggerRejected {
@@ -412,14 +443,14 @@ fn exact_scan_order_commits_before_confirmation_and_completes() {
         "complete"
     );
     assert_completion(&h);
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
             reason: Rejection::Complete
         }
     );
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     h.engine
         .start_capture(
@@ -586,12 +617,13 @@ fn sleep_discards_partial_set_and_stales_inflight_result() {
         h.next(),
         EngineEvent::SamplesDiscarded {
             row: 1,
+            count: 1,
             reason: DiscardReason::Sleep
         }
     );
     h.clock.manual.advance(spectro_device_sim::DEMO_SCAN_CYCLE);
     // Whether cancellation wins or the callback was claimed, neither can add a sample.
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     let mut event = h.next();
     if matches!(event,EngineEvent::StaleResult{connection,operation:Some(operation)} if connection==c && operation==o)
     {
@@ -613,7 +645,7 @@ fn moved_file_refuses_last_sample_and_keeps_prior_reading() {
     h.sample(2, 2);
     let moved = h.directory.path().join("moved.sqlite");
     std::fs::rename(&h.path, &moved).unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     // The writer may notice the move while tidying up after row 1, or only at this save.
     let (mut answered, mut halted) = (false, false);
     while !answered || !halted {
@@ -632,7 +664,7 @@ fn moved_file_refuses_last_sample_and_keeps_prior_reading() {
             | EngineEvent::SavingRow { row: 2 }
             | EngineEvent::SamplesDiscarded { row: 2, .. }
             | EngineEvent::StaleResult { .. } => {}
-            EngineEvent::SampleAccepted { row: 2, .. } => h.engine.save_row(2).unwrap(),
+            EngineEvent::SampleAccepted { row: 2, .. } => h.engine.save_row(2, number()).unwrap(),
             EngineEvent::TriggerRejected {
                 reason: Rejection::SessionHalted,
             } => answered = true,
@@ -687,7 +719,7 @@ fn every_save_failure_halts_without_advance_or_confirmation() {
                 cause: HaltCause::Save
             }
         );
-        h.engine.trigger().unwrap();
+        h.engine.trigger(h.current.get(), number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -759,7 +791,7 @@ fn held_save_rejects_presses_ignores_sleep_and_quit_waits_by_message() {
     h.confirm(1);
     hold.wait();
     for _ in 0..5 {
-        h.engine.trigger().unwrap();
+        h.engine.trigger(h.current.get(), number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -769,7 +801,7 @@ fn held_save_rejects_presses_ignores_sleep_and_quit_waits_by_message() {
     }
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
     h.engine.system_will_sleep().unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -777,7 +809,7 @@ fn held_save_rejects_presses_ignores_sleep_and_quit_waits_by_message() {
         }
     );
     h.engine.prepare_to_quit().unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -819,7 +851,7 @@ fn a_save_that_finishes_after_a_disconnect_is_still_confirmed() {
     );
     assert_eq!(h.next(), EngineEvent::Disconnected);
     h.engine.prepare_to_quit().unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -872,7 +904,7 @@ fn uncertain_commit_stays_halted_until_close_and_reopen() {
             cause: HaltCause::Save
         }
     );
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1301,7 +1333,7 @@ fn unknown_commit_blocks_writes_already_queued_behind_the_save() {
     h.engine
         .create_collection("Must not be written".into(), vec![])
         .unwrap();
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1479,9 +1511,9 @@ fn ending_is_reported_only_once_the_file_says_so() {
         .read_line(&mut line)
         .unwrap();
     assert_eq!(line.trim(), "locked");
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(
-        h.events.recv_timeout(GUARD).unwrap(),
+        h.raw_existing(),
         EngineEvent::CommandRejected {
             reason: Rejection::EndNotSaved
         }
@@ -1489,7 +1521,7 @@ fn ending_is_reported_only_once_the_file_says_so() {
     assert_eq!(sql(&h.path, "SELECT status FROM session"), "active");
     drop(input);
     other.wait().unwrap();
-    h.engine.end_session().unwrap();
+    h.engine.end_session(number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SessionEnded);
     assert_eq!(sql(&h.path, "SELECT status FROM session"), "ended");
 }
@@ -1599,7 +1631,7 @@ fn review_waits_and_retake_preserves_places_mean_and_latest_time() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1608,7 +1640,7 @@ fn review_waits_and_retake_preserves_places_mean_and_latest_time() {
     );
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
     assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
-    h.engine.retake_sample(1, 2).unwrap();
+    h.engine.retake_sample(1, 2, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::SampleRetaken {
@@ -1638,7 +1670,7 @@ fn review_waits_and_retake_preserves_places_mean_and_latest_time() {
             ..
         }
     ));
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
     assert!(matches!(
         h.next(),
@@ -1737,7 +1769,7 @@ fn review_discarded_on_sleep_disconnect_end_and_quit() {
         match action {
             0 => h.engine.system_will_sleep().unwrap(),
             1 => h.engine.disconnect().unwrap(),
-            2 => h.engine.end_session().unwrap(),
+            2 => h.engine.end_session(number()).unwrap(),
             _ => h.engine.prepare_to_quit().unwrap(),
         }
         let reason = match action {
@@ -1745,7 +1777,14 @@ fn review_discarded_on_sleep_disconnect_end_and_quit() {
             1 => DiscardReason::Halted,
             _ => DiscardReason::Ended,
         };
-        assert_eq!(h.next(), EngineEvent::SamplesDiscarded { row: 1, reason });
+        assert_eq!(
+            h.next(),
+            EngineEvent::SamplesDiscarded {
+                row: 1,
+                count: 3,
+                reason
+            }
+        );
         match action {
             0 => {
                 h.sample(1, 1);
@@ -1777,7 +1816,7 @@ fn save_and_retake_refusals_leave_samples_and_counters_alone() {
     let h = Harness::new(2);
     h.connect();
     h.start();
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1786,7 +1825,7 @@ fn save_and_retake_refusals_leave_samples_and_counters_alone() {
     );
     h.sample(1, 1);
     for (row, index) in [(2, 1), (1, 0), (1, 4), (1, 2)] {
-        h.engine.retake_sample(row, index).unwrap();
+        h.engine.retake_sample(row, index, number()).unwrap();
         assert_eq!(
             h.next(),
             EngineEvent::TriggerRejected {
@@ -1795,14 +1834,14 @@ fn save_and_retake_refusals_leave_samples_and_counters_alone() {
         );
     }
     h.press();
-    h.engine.retake_sample(1, 1).unwrap();
+    h.engine.retake_sample(1, 1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
             reason: Rejection::ScanInFlight
         }
     );
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1811,17 +1850,17 @@ fn save_and_retake_refusals_leave_samples_and_counters_alone() {
     );
     h.arrive(1, 2);
     h.sample(1, 3);
-    h.engine.save_row(2).unwrap();
+    h.engine.save_row(2, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
             reason: Rejection::NothingToSave
         }
     );
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(h.next(), EngineEvent::SavingRow { row: 1 });
     assert!(matches!(h.next(), EngineEvent::RowSaved { row: 1, .. }));
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1879,7 +1918,7 @@ fn one_sample_still_waits_for_explicit_save() {
     else {
         panic!()
     };
-    h.engine.trigger().unwrap();
+    h.engine.trigger(h.current.get(), number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1914,14 +1953,14 @@ fn retake_and_duplicate_save_during_save_are_rejected_without_changing_set() {
     let mut hold = SaveHold::install(&h);
     h.confirm(1);
     hold.wait();
-    h.engine.retake_sample(1, 2).unwrap();
+    h.engine.retake_sample(1, 2, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
             reason: Rejection::Saving
         }
     );
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -1983,6 +2022,7 @@ fn halted_session_rejects_save_and_retake_without_writing() {
         h.next(),
         EngineEvent::SamplesDiscarded {
             row: 1,
+            count: 3,
             reason: DiscardReason::Halted
         }
     );
@@ -1993,14 +2033,14 @@ fn halted_session_rejects_save_and_retake_without_writing() {
         }
     );
     assert_eq!(h.next(), EngineEvent::Disconnected);
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
             reason: Rejection::SessionHalted
         }
     );
-    h.engine.retake_sample(1, 2).unwrap();
+    h.engine.retake_sample(1, 2, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -2033,7 +2073,7 @@ fn reading_failure_on_save_refuses_halts_and_writes_nothing() {
     for n in 1..=3 {
         h.sample(1, n);
     }
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::CaptureRefused {
@@ -2044,6 +2084,7 @@ fn reading_failure_on_save_refuses_halts_and_writes_nothing() {
         h.next(),
         EngineEvent::SamplesDiscarded {
             row: 1,
+            count: 3,
             reason: DiscardReason::Halted
         }
     );
@@ -2053,7 +2094,7 @@ fn reading_failure_on_save_refuses_halts_and_writes_nothing() {
             cause: HaltCause::InvalidMeasurement
         }
     );
-    h.engine.save_row(1).unwrap();
+    h.engine.save_row(1, number()).unwrap();
     assert_eq!(
         h.next(),
         EngineEvent::TriggerRejected {
@@ -2063,5 +2104,60 @@ fn reading_failure_on_save_refuses_halts_and_writes_nothing() {
     assert_eq!(sql(&h.path, "SELECT count(*) FROM reading"), "0");
     assert_eq!(sql(&h.path, "SELECT count(*) FROM sample"), "0");
     assert_eq!(sql(&h.path, "SELECT state FROM item WHERE id=1"), "pending");
+    h.quit();
+}
+
+fn number() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-controls")]
+#[test]
+fn a_committed_save_does_not_need_a_new_reader_for_its_completion_figures() {
+    let h = Harness::new(1);
+    h.connect();
+    h.start();
+    for n in 1..=3 {
+        h.sample(1, n);
+    }
+    h.hook(move |_| {
+        spectro_store::set_step_observer(Some(Box::new(move |step| {
+            if step == spectro_store::SaveStep::AfterCommit {
+                spectro_store::Writer::fail_reader_connections(true);
+            }
+        })));
+    });
+    h.confirm(1);
+    let saved = h.next();
+    let completed = if matches!(saved, EngineEvent::RowSaved { .. }) {
+        Some(h.next())
+    } else {
+        None
+    };
+    h.hook(|w| {
+        assert!(matches!(
+            w.reader(),
+            Err(spectro_store::Error::NoPermission)
+        ));
+        spectro_store::Writer::fail_reader_connections(false);
+        spectro_store::set_step_observer(None);
+    });
+    assert!(
+        matches!(saved, EngineEvent::RowSaved { row: 1, .. }),
+        "{saved:?}"
+    );
+    assert!(
+        matches!(
+            completed,
+            Some(EngineEvent::CaptureComplete {
+                captured: 1,
+                chain_captured: 1,
+                ..
+            })
+        ),
+        "{completed:?}"
+    );
+    assert_eq!(sql(&h.path, "SELECT status FROM session"), "complete");
     h.quit();
 }

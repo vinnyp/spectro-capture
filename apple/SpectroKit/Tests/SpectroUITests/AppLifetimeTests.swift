@@ -14,7 +14,7 @@ import Testing
     func startCapture(collection: Int64, facts: ShellFacts) throws {}
     func saveRow(row: Int64) throws {}
     func retakeSample(row: Int64, index: UInt8) throws {}
-    func trigger() throws {}
+    func trigger(row: Int64) throws {}
     func loadCollection(id: Int64) throws {}
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}

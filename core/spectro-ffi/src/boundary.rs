@@ -347,6 +347,13 @@ pub enum Initiator {
 }
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum Rejection {
+    Paused,
+    StaleRow,
+    NotInReview,
+    NoSuchRow,
+    AlreadyPaused,
+    NotPaused,
+
     ScanInFlight,
     SetWaiting,
     NothingToSave,
@@ -368,6 +375,12 @@ pub enum Rejection {
 impl From<e::Rejection> for Rejection {
     fn from(v: e::Rejection) -> Self {
         match v {
+            e::Rejection::Paused => Self::Paused,
+            e::Rejection::StaleRow => Self::StaleRow,
+            e::Rejection::NotInReview => Self::NotInReview,
+            e::Rejection::NoSuchRow => Self::NoSuchRow,
+            e::Rejection::AlreadyPaused => Self::AlreadyPaused,
+            e::Rejection::NotPaused => Self::NotPaused,
             e::Rejection::ScanInFlight => Self::ScanInFlight,
             e::Rejection::SetWaiting => Self::SetWaiting,
             e::Rejection::NothingToSave => Self::NothingToSave,
@@ -435,7 +448,7 @@ pub enum EngineEvent {
         session: i64,
         collection: i64,
         resumed: bool,
-        current_row: i64,
+        current_row: Option<i64>,
         samples_needed: u8,
     },
     CaptureRefused {
@@ -598,7 +611,7 @@ impl From<e::EngineEvent> for EngineEvent {
                 accepted,
                 needed,
             },
-            e::EngineEvent::SamplesDiscarded { row, reason } => Self::SamplesDiscarded {
+            e::EngineEvent::SamplesDiscarded { row, reason, .. } => Self::SamplesDiscarded {
                 row,
                 reason: reason.into(),
             },
@@ -711,6 +724,11 @@ impl From<e::EngineEvent> for EngineEvent {
             },
             e::EngineEvent::Fatal => Self::Fatal,
             e::EngineEvent::Shutdown => Self::Shutdown,
+            e::EngineEvent::CommandAnswered { .. }
+            | e::EngineEvent::CaptureStateChanged { .. }
+            | e::EngineEvent::ReviewListChanged { .. }
+            | e::EngineEvent::FlagUnchanged { .. }
+            | e::EngineEvent::SessionSummary { .. } => unreachable!("engine-only event"),
         }
     }
 }
@@ -721,6 +739,16 @@ pub trait EngineListener: Send + Sync {
 struct Listener(Arc<dyn EngineListener>);
 impl e::EngineSink for Listener {
     fn on_event(&self, event: e::EngineEvent) {
+        if matches!(
+            event,
+            e::EngineEvent::CommandAnswered { .. }
+                | e::EngineEvent::CaptureStateChanged { .. }
+                | e::EngineEvent::ReviewListChanged { .. }
+                | e::EngineEvent::FlagUnchanged { .. }
+                | e::EngineEvent::SessionSummary { .. }
+        ) {
+            return;
+        }
         self.0.on_event(event.into());
     }
 }
@@ -748,15 +776,21 @@ impl std::fmt::Display for EngineError {
 impl std::error::Error for EngineError {}
 #[derive(uniffi::Object)]
 pub struct CaptureEngine {
+    command_number: std::sync::atomic::AtomicU64,
     engine: e::Engine,
 }
 impl CaptureEngine {
+    fn next_command(&self) -> u64 {
+        self.command_number
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
     fn create(
         device: Arc<dyn ForeignDevice>,
         listener: Arc<dyn EngineListener>,
         clock: Arc<dyn d::Clock>,
     ) -> Self {
         Self {
+            command_number: std::sync::atomic::AtomicU64::new(1),
             engine: e::Engine::new(clock, Arc::new(Listener(listener)), move |sink| {
                 Arc::new(Adapter {
                     device,
@@ -817,6 +851,7 @@ impl CaptureEngine {
     #[uniffi::constructor]
     pub fn demo(listener: Arc<dyn EngineListener>) -> Self {
         Self {
+            command_number: std::sync::atomic::AtomicU64::new(1),
             engine: e::Engine::demo(
                 Arc::new(d::RealClock::default()),
                 Arc::new(Listener(listener)),
@@ -824,16 +859,24 @@ impl CaptureEngine {
         }
     }
     pub fn end_session(&self) -> Result<(), EngineError> {
-        self.engine.end_session().map_err(Into::into)
+        self.engine
+            .end_session(self.next_command())
+            .map_err(Into::into)
     }
     pub fn save_row(&self, row: i64) -> Result<(), EngineError> {
-        self.engine.save_row(row).map_err(Into::into)
+        self.engine
+            .save_row(row, self.next_command())
+            .map_err(Into::into)
     }
     pub fn retake_sample(&self, row: i64, index: u8) -> Result<(), EngineError> {
-        self.engine.retake_sample(row, index).map_err(Into::into)
+        self.engine
+            .retake_sample(row, index, self.next_command())
+            .map_err(Into::into)
     }
-    pub fn trigger(&self) -> Result<(), EngineError> {
-        self.engine.trigger().map_err(Into::into)
+    pub fn trigger(&self, row: i64) -> Result<(), EngineError> {
+        self.engine
+            .trigger(row, self.next_command())
+            .map_err(Into::into)
     }
     pub fn shutdown(&self) -> Result<(), EngineError> {
         self.engine.shutdown().map_err(Into::into)
@@ -899,6 +942,7 @@ mod controls {
             clock: Arc<TestClock>,
         ) -> Self {
             Self {
+                command_number: std::sync::atomic::AtomicU64::new(1),
                 engine: e::Engine::demo(clock.clock.clone(), Arc::new(Listener(listener))),
             }
         }

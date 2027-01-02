@@ -28,6 +28,13 @@ pub(crate) enum Job {
         reading: Box<c::Reading>,
         elapsed: i64,
     },
+    QueueWrite {
+        session: i64,
+        action: CaptureWrite,
+        elapsed: i64,
+        at: String,
+    },
+    ReviewList(i64),
     EndSession {
         id: i64,
         elapsed: i64,
@@ -45,6 +52,15 @@ pub(crate) enum Job {
     #[cfg(feature = "test-controls")]
     Hook(Box<dyn FnOnce(&mut s::Writer) + Send>),
 }
+#[derive(Clone, Debug)]
+pub(crate) enum CaptureWrite {
+    Skip(i64),
+    SetAside(i64, c::SetAsideCause, Vec<c::Sample>),
+    FlagSaved(i64),
+    Choose(Option<i64>),
+    Leave(i64),
+    LeaveAll,
+}
 #[derive(Debug)]
 pub(crate) enum Answer {
     File {
@@ -58,7 +74,9 @@ pub(crate) enum Answer {
         remembered: Option<i64>,
         complete: Option<s::CaptureSummary>,
     },
-    SavePostReadFailed(s::Error),
+    Progress(c::WriteProgress, Option<s::CaptureSummary>),
+    ReviewList(Vec<c::SetAsideRow>),
+    Ended(s::CaptureSummary),
     Done,
 }
 pub(crate) struct Worker(mpsc::Sender<(u64, Job)>);
@@ -80,7 +98,7 @@ impl Worker {
                     #[cfg(feature = "test-controls")]
                     let mut failure = None;
                     while let Some((ticket, job)) = pending.take().or_else(|| rx.recv().ok()) {
-                        let is_save = matches!(job, Job::Save { .. });
+                        let is_save = matches!(job, Job::Save { .. } | Job::QueueWrite { .. });
                         if matches!(job, Job::Open { .. } | Job::Create { .. }) {
                             idle_allowed = true;
                             quarantined = false;
@@ -97,6 +115,7 @@ impl Worker {
                                 Job::CreateCollection { .. }
                                     | Job::StartSession { .. }
                                     | Job::Save { .. }
+                                    | Job::QueueWrite { .. }
                                     | Job::EndSession { .. }
                                     | Job::InterruptSession { .. }
                             );
@@ -114,10 +133,7 @@ impl Worker {
                         } else {
                             execute(&mut owner, job)
                         };
-                        if is_save
-                            && (result.is_err()
-                                || matches!(result, Ok(Answer::SavePostReadFailed(_))))
-                        {
+                        if is_save && result.is_err() {
                             idle_allowed = false;
                         }
                         if matches!(
@@ -126,7 +142,6 @@ impl Worker {
                                 outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
                                 ..
                             } | s::Error::FileMovedDuringCommit)
-                                | Ok(Answer::SavePostReadFailed(_))
                         ) {
                             quarantined = true;
                             idle_allowed = false;
@@ -198,7 +213,7 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     let c = w.reader()?.collection(collection)?;
                     if !matches!(
                         c::opening_target(&c.items, c.remembered_item_id),
-                        c::QueueTarget::Row(_)
+                        c::QueueTarget::Row(_) | c::QueueTarget::SetAside
                     ) {
                         return Err(s::Error::InvalidSet("nothing to capture"));
                     }
@@ -206,25 +221,42 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     Ok(Answer::Started(c, session))
                 }
                 Job::Save { reading, elapsed } => {
-                    let saved = w.save_set(&reading, elapsed)?;
-                    let progress = (|| {
-                        let reader = w.reader()?;
-                        let remembered = saved.progress.remembered_item_id;
-                        let complete = if saved.progress.status == c::SessionStatus::Complete {
-                            Some(reader.capture_summary(reading.session_id.unwrap())?)
-                        } else {
-                            None
-                        };
-                        w.path_is_current()?;
-                        Ok((remembered, complete))
-                    })();
-                    match progress {
-                        Ok((remembered, complete)) => Ok(Answer::Saved {
-                            remembered,
-                            complete,
-                        }),
-                        Err(e) => Ok(Answer::SavePostReadFailed(e)),
-                    }
+                    let (saved, summary) = w.save_set_with_summary(&reading, elapsed)?;
+                    w.path_is_current()?;
+                    Ok(Answer::Saved {
+                        remembered: saved.progress.remembered_item_id,
+                        complete: summary,
+                    })
+                }
+                Job::ReviewList(id) => Ok(Answer::ReviewList(w.reader()?.set_aside_list(id)?)),
+                Job::QueueWrite {
+                    session,
+                    action,
+                    elapsed,
+                    at,
+                } => {
+                    let (progress, summary) = match action {
+                        CaptureWrite::Skip(row) => {
+                            w.skip_pending_with_summary(session, row, elapsed, &at)?
+                        }
+                        CaptureWrite::SetAside(row, cause, samples) => {
+                            w.set_aside_with_summary(session, row, cause, &samples, elapsed, &at)?
+                        }
+                        CaptureWrite::FlagSaved(row) => {
+                            w.flag_after_capture_with_summary(session, row, elapsed, &at)?
+                        }
+                        CaptureWrite::Choose(row) => {
+                            w.choose_review_with_summary(session, row, elapsed, &at)?
+                        }
+                        CaptureWrite::Leave(row) => {
+                            w.leave_set_aside_with_summary(session, row, elapsed, &at)?
+                        }
+                        CaptureWrite::LeaveAll => {
+                            w.leave_all_set_aside_with_summary(session, elapsed, &at)?
+                        }
+                    };
+                    w.path_is_current()?;
+                    Ok(Answer::Progress(progress, summary))
                 }
                 Job::EndSession {
                     id,
@@ -232,8 +264,9 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     guard,
                     at,
                 } => {
-                    w.end_session(id, elapsed, guard, &at)?;
-                    Ok(Answer::Done)
+                    let summary = w.end_session_with_summary(id, elapsed, guard, &at)?;
+                    w.path_is_current()?;
+                    Ok(Answer::Ended(summary))
                 }
                 Job::InterruptSession { id, elapsed, guard } => {
                     w.interrupt_session(id, elapsed, guard)?;

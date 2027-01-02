@@ -24,7 +24,7 @@ import SystemSeams
     }
     func saveRow(row: Int64) throws { try call("save:\(row)") }
     func retakeSample(row: Int64, index: UInt8) throws { try call("retake:\(row):\(index)") }
-    func trigger() throws { try call("press") }
+    func trigger(row: Int64) throws { try call("press") }
     func loadCollection(id: Int64) throws { try call("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws { try call("collection:\(name):\(rows.count)") }
     func systemWillSleep() throws { try call("sleep") }

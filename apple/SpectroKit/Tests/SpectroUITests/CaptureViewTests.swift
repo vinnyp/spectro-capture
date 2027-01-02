@@ -16,7 +16,7 @@ import SystemSeamsTesting
     func startCapture(collection: Int64, facts: ShellFacts) throws { calls.append("start:\(collection)") }
     func saveRow(row: Int64) throws { calls.append("save:\(row)") }
     func retakeSample(row: Int64, index: UInt8) throws { calls.append("retake:\(row):\(index)") }
-    func trigger() throws { presses += 1 }
+    func trigger(row: Int64) throws { presses += 1 }
     func loadCollection(id: Int64) throws { calls.append("load:\(id)") }
     func createCollection(name: String, rows: [NewItem]) throws {}
     func systemWillSleep() throws {}
