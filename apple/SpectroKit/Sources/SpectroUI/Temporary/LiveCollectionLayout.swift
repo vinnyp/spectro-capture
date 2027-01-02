@@ -35,7 +35,7 @@ struct LiveCollectionLayout: View {
             Text(model.collection?.name ?? "SpectroCapture").designText("title")
             Spacer(minLength: 8)
             if !model.reviewRows.isEmpty && !reviewing {
-                Button(showsSetAside ? "Show swatches" : "Set aside (\(model.reviewRows.count))") { showsSetAside.toggle() }
+                Button(showsSetAside ? "Show swatches" : "Set aside (\(model.reviewRows.count))") { showsSetAside.toggle(); model.move(showsSetAside ? "show_set_aside" : "hide_set_aside", surface: "collection") }
                     .accessibilityLabel(showsSetAside ? "Show swatches" : "Set aside (\(model.reviewRows.count))")
                     .accessibilityIdentifier("set-aside.toggle")
             }
@@ -165,15 +165,15 @@ struct LiveCollectionLayout: View {
     @ViewBuilder private var collectionBody: some View {
         if reviewing || showsSetAside {
             SetAsideList(rows: model.reviewRows,
-                scan: model.canDecide ? { model.chooseReview($0); focus.focusCapture() } : nil,
-                leave: model.canDecide ? { model.offerLeaveSetAside($0) } : nil,
-                leaveAll: model.canDecide ? { model.offerLeaveAllSetAside() } : nil,
-                close: model.canDecide ? { model.leaveReview() } : nil)
+                scan: model.canDecide ? { row in model.onSurface("collection") { model.chooseReview(row) }; focus.focusCapture() } : nil,
+                leave: model.canDecide ? { row in model.onSurface("collection") { model.offerLeaveSetAside(row) } } : nil,
+                leaveAll: model.canDecide ? { model.onSurface("collection", model.offerLeaveAllSetAside) } : nil,
+                close: model.canDecide ? { model.onSurface("collection", model.leaveReview) } : nil)
         } else {
             CaptureSwatchTable(rows: model.rows, currentRowID: model.currentRowID, display: display,
                 selection: Binding(get: { model.selection }, set: { model.selectRow($0) }),
                 scrollTo: model.selection, followsCurrent: model.state.isCapturing,
-                savedRevision: model.savedRevision, scrollRevision: model.scrollRevision)
+                savedRevision: model.savedRevision, scrollRevision: model.scrollRevision, userScrolled: model.scrolled)
                 .modifier(TableFocusRing())
         }
     }

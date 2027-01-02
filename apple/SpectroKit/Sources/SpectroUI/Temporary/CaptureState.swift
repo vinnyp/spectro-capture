@@ -60,9 +60,23 @@ public func colorMarks(_ color: RowColor?, simulated: Bool, display: DisplayGamu
 }
 
 public struct CaptureActionResult: Sendable {
-    public let action: CaptureCommand
+    public let action: CaptureCommand?
     public let ignored: Bool
     public let reason: String?
     public let currentRow: Int64?
     public let rejection: Rejection?
+    public var control: String?
+    public var input = "pointer"
+    public var pressedAt = ContinuousClock.now
+    public var recordedAt = Date()
+    public var waiting = true
+    public var surface = "capture"
+    public var step: Int?
+}
+
+public struct CaptureMove: Sendable {
+    public let action: String
+    public let target: Int64?
+    public let time: ContinuousClock.Instant
+    public let surface: String
 }

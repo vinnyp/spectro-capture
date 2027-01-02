@@ -1,0 +1,297 @@
+#if DEBUG
+import Foundation
+import Testing
+import SpectroCore
+@testable import SpectroUI
+
+@MainActor struct GuidedPressTests {
+    @Test func acknowledgementKeepsPressContext() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        let pressed = f.time.now
+        f.model.performShortcut("Return", captureFocused: true)
+        f.time.now += .seconds(2)
+        f.model.consume(.triggerAccepted(connection: 1, operation: 1))
+        f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        #expect(results.count == 1)
+        #expect(results.first?.input == "key")
+        #expect(results.first?.pressedAt == pressed)
+        #expect(results.first?.waiting == true)
+        f.model.skip()
+        f.model.consume(.commandAnswered(number: 2, rejection: .scanInFlight))
+        #expect(results.last?.input == "pointer")
+        #expect(results.last?.waiting == false)
+    }
+
+    @Test func pointerAndKeyNameTheSameAction() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.press(); f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        f.model.performShortcut("Return", captureFocused: true)
+        f.model.consume(.commandAnswered(number: 2, rejection: nil))
+        #expect(results.map(\.action) == [.trigger(row: 2), .trigger(row: 2)])
+        #expect(results.map(\.input) == ["pointer", "key"])
+    }
+
+    @Test func guardsAndLockoutsReportOnce() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        f.model.skip(); f.model.retake(1)
+        #expect(results.count == 2)
+        #expect(results.allSatisfy { $0.ignored })
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: false))
+        f.model.consume(.sampleAccepted(row: 2, index: 3, color: ViewFixture.color, accepted: 3, needed: 3))
+        f.model.performShortcut("Return", captureFocused: true)
+        #expect(results.count == 3)
+        #expect(results.last?.waiting == false)
+        f.time.now += .milliseconds(500)
+        f.model.performShortcut("Return", captureFocused: false)
+        #expect(results.last?.waiting == true)
+        #expect(results.last?.surface == "collection")
+    }
+
+    @Test func guardedOffersReportEveryPress() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.offerLeaveSetAside(2); f.model.offerLeaveAllSetAside()
+        #expect(results.count == 2)
+        #expect(results.allSatisfy { $0.ignored })
+    }
+
+    @Test func movesDeduplicateSelectionAndScroll() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        var moves: [CaptureMove] = []
+        f.model.onMove = { moves.append($0) }
+        f.model.showInCollection(2)
+        f.model.selectRow(2)
+        f.model.selectRow(3)
+        f.model.selectRow(3)
+        f.model.scrolled(); f.time.now += .milliseconds(299); f.model.scrolled()
+        f.time.now += .milliseconds(300); f.model.scrolled()
+        #expect(moves.map(\.action) == ["recents", "selection", "scroll", "scroll"])
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor struct InteractionRecorderTests {
+    @Test func refusalKeepsBatchAndAcknowledgementKeepsNewEntries() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        var writes: [(UInt64, [Interaction])] = []
+        let recorder = InteractionRecorder(model: f.model, version: .takeover, now: { f.time.now }, write: {
+            writes.append(($0, $1))
+        })
+        recorder.append(kind: "run_started")
+        recorder.flush()
+        #expect(writes.count == 1)
+        recorder.append(kind: "move", action: "selection")
+        recorder.answered(number: writes[0].0, refusal: .store)
+        #expect(recorder.entries.count == 2)
+        recorder.flush()
+        #expect(writes[1].1.count == 2)
+        recorder.append(kind: "move", action: "scroll")
+        recorder.answered(number: writes[1].0, refusal: nil)
+        #expect(recorder.entries.count == 1)
+        #expect(recorder.entries.first?.action == "scroll")
+    }
+
+    @Test func writesWaitForPauseAndOutstandingCommands() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var writes = 0
+        let recorder = InteractionRecorder(model: f.model, version: .liveCollection, now: { f.time.now }, write: { _, _ in writes += 1 })
+        recorder.append(kind: "run_started")
+        f.model.press()
+        recorder.flush()
+        #expect(writes == 0)
+        f.model.consume(.triggerAccepted(connection: 1, operation: 1))
+        f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        recorder.flush()
+        #expect(writes == 0)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        recorder.flush()
+        #expect(writes == 1)
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor struct GuidedScriptTests {
+    @Test func scriptUsesExactWordsAndPausedResume() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        let guide = GuidedRun(model: f.model, home: f.root, defaults: UserDefaults(suiteName: f.suite)!, now: { f.time.now })
+        #expect(GuidedRun.instructions.count == 18)
+        #expect(GuidedRun.instructions[6] == "Scan SC-005, re-take sample 2, then save it")
+        #expect(guide.needed(for: 8, version: .takeover) == ["pause"])
+        #expect(guide.needed(for: 8, version: .liveCollection).isEmpty)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        #expect(guide.needed(for: 9, version: .takeover) == ["scan", "save", "resume"])
+        #expect(!guide.canStart)
+    }
+}
+#endif
+
+#if DEBUG
+extension InteractionRecorderTests {
+    @Test func drainWaitsForAcknowledgementAndRefusalDoesNotSpin() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        var writes: [UInt64] = [], done = false
+        let recorder = InteractionRecorder(model: f.model, version: .takeover, write: { number, _ in writes.append(number) })
+        recorder.append(kind: "run_started")
+        recorder.drain { done = true }
+        #expect(!done && writes.count == 1)
+        recorder.consumed(.interactionsAnswered(number: writes[0], refusal: .store))
+        #expect(!done && writes.count == 1 && recorder.entries.count == 1)
+        recorder.flush()
+        #expect(writes.count == 2)
+        recorder.consumed(.interactionsAnswered(number: writes[1], refusal: nil))
+        #expect(done && recorder.entries.isEmpty)
+    }
+
+    @Test func completeSetAndSaveBlockWrites() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var writes = 0
+        let recorder = InteractionRecorder(model: f.model, version: .takeover, write: { _, _ in writes += 1 })
+        recorder.append(kind: "run_started")
+        f.model.consume(.sampleAccepted(row: 2, index: 3, color: ViewFixture.color, accepted: 3, needed: 3))
+        recorder.flush(); #expect(writes == 0)
+        f.model.consume(.savingRow(row: 2))
+        recorder.flush(); #expect(writes == 0)
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 2, paused: true))
+        recorder.flush(); #expect(writes == 1)
+    }
+}
+
+extension GuidedPressTests {
+    @Test func uiOnlyControlsHaveTheirOwnNames() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.start()
+        #expect(results.count == 1)
+        #expect(results.first?.control == "start")
+        #expect(results.first?.ignored == true)
+        f.capturing(); f.model.offerEnd()
+        let count = results.count
+        f.model.keepScanning()
+        #expect(results.count == count + 1)
+        #expect(results.last?.control == "keep_scanning")
+        #expect(f.model.confirmation == nil)
+    }
+}
+#endif
+
+#if DEBUG
+extension InteractionRecorderTests {
+    @Test func drainDeadlineKeepsUnacknowledgedEntries() async {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let wake = AsyncStream<Void>.makeStream()
+        var done = false
+        let recorder = InteractionRecorder(model: f.model, version: .takeover,
+            wait: { for await _ in wake.stream { return } }, write: { _, _ in })
+        recorder.append(kind: "run_started")
+        recorder.drain { done = true }
+        #expect(!done)
+        wake.continuation.yield(())
+        let limit = ContinuousClock.now + .seconds(300)
+        while !done, ContinuousClock.now < limit { await Task.yield() }
+        #expect(done && recorder.entries.count == 1)
+        wake.continuation.finish()
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedScriptTests {
+    @Test func lookupCountsOnlyAChoiceMadeAfterTheInstruction() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        let guide = GuidedRun(model: f.model, home: f.root, defaults: UserDefaults(suiteName: f.suite)!, now: { f.time.now })
+        guide.start(1)
+        f.model.consume(.fileReady(path: f.model.path!.path, collections: []))
+        f.model.consume(.collectionLoaded(collection: SpectroCore.Collection(id: 1, name: "Synthetic", samplesPerRow: 3,
+            scanMode: "M0", illuminant: "D50", observer: "2", rememberedItemId: nil), rows: (1...12).map {
+                LoadedRow(id: Int64($0), position: Int64($0), code: String(format: "SC-%03d", $0),
+                    name: nil, state: .pending, settled: false, color: nil)
+            }, resumeAvailable: false))
+        f.model.consume(.captureStarted(session: 1, collection: 1, resumed: false, currentRow: 1, samplesNeeded: 3))
+        f.model.consume(.rowSaved(row: 1, color: ViewFixture.color, spread: nil, nextRow: 2))
+        f.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 3))
+        func aside(_ id: Int64) -> SetAsideRow {
+            SetAsideRow(itemId: id, code: String(format: "SC-%03d", id), name: nil,
+                settled: false, latestCause: .flaggedDamaged, attempts: 1, samplesKept: 1)
+        }
+        f.model.consume(.reviewListChanged(rows: [aside(2)]))
+        f.model.consume(.reviewListChanged(rows: [aside(2), aside(3)]))
+        f.model.consume(.captureStateChanged(place: .queue, currentRow: 5, paused: false))
+        f.model.retake(2); f.model.consume(.commandAnswered(number: 1, rejection: nil))
+        f.model.selectRow(1)
+        f.model.consume(.rowSaved(row: 5, color: ViewFixture.color, spread: nil, nextRow: 6))
+        #expect(guide.step == 8)
+        f.model.selectRow(1)
+        #expect(guide.step == 8)
+        // Choosing the recent scan again is the only way to ask for a swatch already selected.
+        f.model.showInCollection(1)
+        #expect(guide.step == 9)
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedPressTests {
+    @Test func pointerSurfaceIsCapturedBeforeAcknowledgement() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.onSurface("collection") { f.model.chooseReview(2) }
+        f.model.consume(.commandAnswered(number: 1, rejection: .notInReview))
+        #expect(results.count == 1)
+        #expect(results.first?.surface == "collection")
+        #expect(results.first?.input == "pointer")
+    }
+}
+#endif
+
+#if DEBUG
+extension InteractionRecorderTests {
+    @Test(arguments: [false, true]) func lateAnswerStaysBeforeTheStepItEnded(_ advanceTime: Bool) {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready()
+        var written: [Interaction] = []
+        let recorder = InteractionRecorder(model: f.model, version: .takeover, now: { f.time.now },
+            write: { _, entries in written = entries })
+        recorder.step = 11
+        recorder.append(kind: "step_started")
+        let press = CaptureActionResult(action: .pause, ignored: false, reason: nil, currentRow: 2, rejection: nil,
+            input: "key", pressedAt: f.time.now, step: 11)
+        if advanceTime { f.time.now += .milliseconds(1) }
+        recorder.append(kind: "step_ended")
+        recorder.step = 12; recorder.append(kind: "step_started")
+        recorder.append(kind: "press", action: "pause", press: press)
+        recorder.flush()
+        #expect(written.map(\.kind) == ["step_started", "press", "step_ended", "step_started"])
+        #expect(written.map(\.elapsedMs) == written.map(\.elapsedMs).sorted())
+    }
+}
+#endif
+
+#if DEBUG
+extension GuidedPressTests {
+    @Test func doneAndAnUnavailableConfirmationStillReport() {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        var results: [CaptureActionResult] = []
+        f.model.onAction = { results.append($0) }
+        f.model.consume(.captureComplete(collection: 1, captured: 2, elapsedMs: 1000, chainCaptured: 0))
+        f.model.closeFinished()
+        #expect(results.last?.control == "done")
+        #expect(results.last?.ignored == false)
+        f.model.confirm()
+        #expect(results.count == 2)
+        #expect(results.last?.control == "confirm")
+        #expect(results.last?.ignored == true)
+    }
+}
+#endif

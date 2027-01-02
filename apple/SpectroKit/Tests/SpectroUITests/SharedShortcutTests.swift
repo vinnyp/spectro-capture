@@ -98,6 +98,8 @@ extension CaptureKeyboardViewTests {
         defer { host.close() }; await host.settleAsync()
         let button = try #require(host.views(NSButton.self).first { $0.title == "Test action" })
         host.window.makeFirstResponder(button)
+        // Tests running beside this one open key windows of their own.
+        let other = ViewWindow(Text("Another test"), keyWindow: true); defer { other.close() }
         var results: [CaptureActionResult] = []
         f.model.onAction = { results.append($0) }
         try await host.key()

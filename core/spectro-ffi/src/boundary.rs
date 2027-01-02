@@ -903,6 +903,8 @@ impl CaptureEngine {
             ),
         }
     }
+    /// Use the same monotonically increasing number source as `command`.
+    /// Keep entries until `InteractionsAnswered` confirms the write.
     pub fn record_interactions(
         &self,
         number: u64,

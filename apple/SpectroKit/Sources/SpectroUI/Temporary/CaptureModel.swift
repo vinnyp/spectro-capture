@@ -14,8 +14,12 @@ import SystemSeams
     func createCollection(name: String, rows: [NewItem]) throws
     func systemWillSleep() throws
     func prepareToQuit() throws
+    func recordInteractions(number: UInt64, entries: [Interaction]) throws
 }
 extension CaptureEngine: CaptureEngineCalling {}
+extension CaptureEngineCalling {
+    public func recordInteractions(number: UInt64, entries: [Interaction]) throws { throw EngineError.Fatal }
+}
 
 @MainActor @Observable public final class CaptureModel {
     public private(set) var place: CapturePlace = .queue
@@ -28,8 +32,31 @@ extension CaptureEngine: CaptureEngineCalling {}
     public private(set) var scrollRevision = 0
     public private(set) var confirmation: CaptureNotice?
     public private(set) var discardNotice: CaptureNotice?
+    public var onMove: @MainActor (CaptureMove) -> Void = { _ in }
+    public var onConsumed: @MainActor (EngineEvent) -> Void = { _ in }
+    public var actionStep: @MainActor () -> Int? = { nil }
+    public var beforeQuit: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
+    public var canRecordInteractions: Bool {
+        !waitingForAnswer && pendingCommands.isEmpty && state != .capturing(.scanning) &&
+            state != .capturing(.review) && state != .capturing(.saving)
+    }
+    func reserveCommandNumber() -> UInt64 {
+        let number = nextCommand; nextCommand += 1; return number
+    }
+    public func recordInteractions(number: UInt64, entries: [Interaction]) throws {
+        try engine.recordInteractions(number: number, entries: entries)
+    }
+    public var actionSurface: @MainActor () -> String = { "capture" }
+    @ObservationIgnored private var input = "pointer"
+    @ObservationIgnored private var inputSurface: String?
+    @ObservationIgnored private var lastScroll: ContinuousClock.Instant?
+    public var scriptWaiting: Bool {
+        state != .capturing(.scanning) && state != .capturing(.saving) &&
+            (lockoutUntil.map { now() >= $0 } ?? true)
+    }
     public var onAction: @MainActor (CaptureActionResult) -> Void = { _ in }
     @ObservationIgnored private var nextCommand: UInt64 = 1
+    @ObservationIgnored private var silentCommands: Set<UInt64> = []
     @ObservationIgnored private var pendingCommands: [UInt64: CaptureActionResult] = [:]
     @ObservationIgnored private var confirmationCommand: CaptureCommand?
     private var endedEarly = false
@@ -71,6 +98,25 @@ extension CaptureEngine: CaptureEngineCalling {}
     @ObservationIgnored private var haltNotice: CaptureNotice?
     private static let lockoutWindow: Duration = .milliseconds(500)
     @ObservationIgnored private var lockoutUntil: ContinuousClock.Instant?
+    #if DEBUG
+    @ObservationIgnored private var runFile = false
+    @ObservationIgnored private var ownerPath: String?
+    func announceGuide(_ text: String) { announce(text) }
+    public func createRunFile(in folder: URL) {
+        guard canSwitchSeamVersion else { return }
+        ownerPath = defaults.string(forKey: Self.rememberedPathKey)
+        runFile = true
+        state = .choosingPlace
+        choosePlace(folder)
+    }
+    public func returnFromRun() {
+        guard runFile else { return }
+        runFile = false
+        state = .ready; waitingForAnswer = false
+        if let ownerPath { openOther(URL(fileURLWithPath: ownerPath)) }
+        else { path = nil; collection = nil; rows = []; state = .choosingPlace }
+    }
+    #endif
     public static let rememberedPathKey = "SpectroCapture.collectionFile"
 
     public init(engine: any CaptureEngineCalling, events: AsyncStream<EngineEvent>? = nil,
@@ -119,7 +165,15 @@ extension CaptureEngine: CaptureEngineCalling {}
         if canEnd { keys.append("Shift-Command-E") }
         return keys.map { CaptureShortcut(key: $0, requiresCaptureFocus: true) }
     }
+    public func onSurface(_ surface: String, _ action: () -> Void) {
+        let previous = inputSurface; inputSurface = surface
+        defer { inputSurface = previous }
+        action()
+    }
     public func performShortcut(_ key: String, captureFocused: Bool) {
+        let previousInput = input, previousSurface = inputSurface
+        input = "key"; inputSurface = captureFocused ? "capture" : "collection"
+        defer { input = previousInput; inputSurface = previousSurface }
         let action: CaptureCommand
         switch key {
         case "Return": action = state == .capturing(.review) ? .save(row: currentRowID ?? 0) : .trigger(row: currentRowID ?? 0)
@@ -249,7 +303,9 @@ extension CaptureEngine: CaptureEngineCalling {}
         } else { openOther(path) }
     }
     public func closeFinished() {
-        guard state == .finished else { return }
+        let available = state == .finished
+        onSurface("collection") { reportControl("done", ignored: !available) }
+        guard available else { return }
         state = .ready; recents = []; endedEarly = false
         // Read it again, so what's left is offered from where the next session starts.
         if let collection { loadCollection(collection.id) }
@@ -268,7 +324,8 @@ extension CaptureEngine: CaptureEngineCalling {}
     }
     public func disconnect() { invoke { try engine.disconnect() } }
     public func start() {
-        guard canStart, let collection, let path else { return }
+        guard canStart, let collection, let path else { reportControl("start", ignored: true); return }
+        reportControl("start")
         notice = nil; waitingForAnswer = true
         invoke { try engine.startCapture(collection: collection.id,
             facts: ShellFacts(freeBytes: facts.freeBytes(at: path), outputMuted: facts.outputMuted())) }
@@ -279,12 +336,27 @@ extension CaptureEngine: CaptureEngineCalling {}
         invoke { try engine.startCapture(collection: collection.id,
             facts: ShellFacts(freeBytes: facts.freeBytes(at: path), outputMuted: facts.outputMuted())) }
     }
-    private func report(_ action: CaptureCommand, ignored: Bool = false, reason: String? = nil, rejection: Rejection? = nil, row: Int64? = nil) {
-        onAction(CaptureActionResult(action: action, ignored: ignored, reason: reason, currentRow: row ?? currentRowID, rejection: rejection))
+    private func result(_ action: CaptureCommand?, ignored: Bool = false, reason: String? = nil,
+                        rejection: Rejection? = nil, row: Int64? = nil) -> CaptureActionResult {
+        var value = CaptureActionResult(action: action, ignored: ignored, reason: reason,
+            currentRow: row ?? currentRowID, rejection: rejection)
+        value.input = input; value.pressedAt = now(); value.recordedAt = Date()
+        value.waiting = scriptWaiting; value.surface = inputSurface ?? actionSurface(); value.step = actionStep()
+        return value
     }
-    private func send(_ command: CaptureCommand) {
-        let number = nextCommand; nextCommand += 1
-        pendingCommands[number] = CaptureActionResult(action: command, ignored: false, reason: nil, currentRow: currentRowID, rejection: nil)
+    private func report(_ action: CaptureCommand, ignored: Bool = false, reason: String? = nil, rejection: Rejection? = nil, row: Int64? = nil) {
+        onAction(result(action, ignored: ignored, reason: reason, rejection: rejection, row: row))
+    }
+    private func reportControl(_ name: String, ignored: Bool = false) {
+        var value = result(nil, ignored: ignored, reason: ignored ? TemporaryCopy.unavailable : nil)
+        value.control = name
+        onAction(value)
+    }
+    func pauseForRecording() { send(.pause, reporting: false) }
+    private func send(_ command: CaptureCommand, reporting: Bool = true) {
+        let number = reserveCommandNumber()
+        pendingCommands[number] = result(command)
+        if !reporting { silentCommands.insert(number) }
         invoke { try engine.command(number: number, command: command) }
     }
     /// A question on screen hides the swatch, so nothing scans or moves on behind it.
@@ -314,25 +386,49 @@ extension CaptureEngine: CaptureEngineCalling {}
         send(.save(row: row))
     }
     public func retake(_ place: Int) {
-        guard scanAvailable, let row = currentRowID, let index = UInt8(exactly: place) else { return }
-        send(.retake(row: row, index: index))
+        let action = CaptureCommand.retake(row: currentRowID ?? 0, index: UInt8(exactly: place) ?? 0)
+        guard scanAvailable, currentRowID != nil, (1...5).contains(place) else {
+            report(action, ignored: true, reason: TemporaryCopy.unavailable); return
+        }
+        if rejectQuestion(action) { return }
+        send(action)
     }
     public func primaryAction() {
         if state == .capturing(.review) { saveAndContinue() } else { press() }
     }
     public func pause() { send(.pause) }
     public func resume() { send(.resume) }
-    public func skip() { if let row = currentRowID { send(.skip(row: row)) } }
+    public func skip() {
+        let action = CaptureCommand.skip(row: currentRowID ?? 0)
+        guard currentRowID != nil else { report(action, ignored: true, reason: TemporaryCopy.unavailable); return }
+        send(action)
+    }
     public func flag() { send(.flag) }
     public func chooseReview(_ row: Int64) { cancelConfirmation(); send(.chooseReview(row: row)) }
     public func reviewNow() { cancelConfirmation(); send(.reviewNow) }
     public func leaveReview() { send(.leaveReview) }
     public func end() { cancelConfirmation(); send(.end) }
     public func captureFocusChanged(_ focused: Bool) { if focused { shortcutNotice = nil } }
-    public func selectRow(_ row: Int64?) { selection = row.flatMap { rowByID[$0]?.id } }
-    public func showInCollection(_ row: Int64) { if rowByID[row] != nil { selection = row; scrollRevision += 1 } }
+    public func move(_ action: String, target: Int64? = nil, surface: String? = nil) {
+        onMove(CaptureMove(action: action, target: target, time: now(), surface: surface ?? actionSurface()))
+    }
+    public func scrolled() {
+        let time = now()
+        if lastScroll.map({ $0.duration(to: time) >= .milliseconds(300) }) ?? true { move("scroll", surface: "collection") }
+        lastScroll = time
+    }
+    public func selectRow(_ row: Int64?) {
+        let value = row.flatMap { rowByID[$0]?.id }
+        guard value != selection else { return }
+        selection = value; move("selection", target: value, surface: "collection")
+    }
+    public func showInCollection(_ row: Int64) {
+        guard rowByID[row] != nil else { return }
+        selection = row; scrollRevision += 1
+        move("recents", target: row, surface: state.isCapturing ? "capture" : "collection")
+    }
     public func offerEnd() {
-        guard canEnd else { return }
+        guard canEnd else { report(.end, ignored: true, reason: TemporaryCopy.unavailable); return }
         confirmationCommand = .end
         let count = rows.filter { $0.state == .setAside }.count
         confirmation = CaptureNotice(id: "Capture.E23", headline: Copy.endHeadline,
@@ -341,26 +437,33 @@ extension CaptureEngine: CaptureEngineCalling {}
         report(.end)
     }
     public func offerLeaveSetAside(_ row: Int64) {
-        guard canDecide, let value = reviewRows.first(where: { $0.itemId == row && !$0.settled }) else { return }
-        confirmationCommand = .leaveSetAside(row: row)
+        let action = CaptureCommand.leaveSetAside(row: row)
+        guard canDecide, let value = reviewRows.first(where: { $0.itemId == row && !$0.settled }) else {
+            report(action, ignored: true, reason: TemporaryCopy.unavailable); return
+        }
+        confirmationCommand = action
         confirmation = TemporaryCopy.leaveOne(value.code)
+        report(action)
     }
     public func offerLeaveAllSetAside() {
-        guard canDecide else { return }
         let count = reviewRows.filter { !$0.settled }.count
-        guard count > 0 else { return }
+        guard canDecide, count > 0 else {
+            report(.leaveAllSetAside, ignored: true, reason: TemporaryCopy.unavailable); return
+        }
         confirmationCommand = .leaveAllSetAside
         confirmation = TemporaryCopy.leaveAll(count, dropped: accepted, code: currentRow?.code)
+        report(.leaveAllSetAside)
     }
     public func confirm() {
-        guard let command = confirmationCommand else { return }
+        guard let command = confirmationCommand else { reportControl("confirm", ignored: true); return }
         cancelConfirmation(); send(command)
     }
     /// "Try again" on the offer to leave one swatch: goes back to scanning that swatch.
     public func tryLeftSwatchAgain() {
-        guard case let .leaveSetAside(row)? = confirmationCommand else { return }
-        if row == currentRowID { cancelConfirmation() } else { chooseReview(row) }
+        guard case let .leaveSetAside(row)? = confirmationCommand else { reportControl("try_again", ignored: true); return }
+        if row == currentRowID { reportControl("try_again"); cancelConfirmation() } else { chooseReview(row) }
     }
+    public func keepScanning() { reportControl("keep_scanning"); cancelConfirmation() }
     public func cancelConfirmation() { confirmation = nil; confirmationCommand = nil }
     public var pausedNotice: CaptureNotice? {
         guard paused else { return nil }
@@ -380,6 +483,9 @@ extension CaptureEngine: CaptureEngineCalling {}
     }
     public func willSleep() { invoke { try engine.systemWillSleep() } }
     public func requestQuit(_ completion: @escaping @MainActor (Bool) -> Void) {
+        beforeQuit { [weak self] in self?.quitAfterRecording(completion) }
+    }
+    private func quitAfterRecording(_ completion: @escaping @MainActor (Bool) -> Void) {
         guard state != .quitting else { completion(false); return }
         guard state != .fatal else { completion(true); return }
         quitWaitsForSave = state == .capturing(.saving)
@@ -408,12 +514,16 @@ extension CaptureEngine: CaptureEngineCalling {}
     /// Ordered event reduction, deliberately synchronous for engine-free tests.
     public func consume(_ event: EngineEvent) {
         guard state != .fatal else { return }
+        defer { onConsumed(event) }
         switch event {
         case let .commandAnswered(number, rejection):
             guard let pending = pendingCommands.removeValue(forKey: number) else { break }
             if rejection == nil { shortcutNotice = nil }
-            onAction(CaptureActionResult(action: pending.action, ignored: false,
-                reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection))
+            let answer = CaptureActionResult(action: pending.action, ignored: false,
+                reason: rejection.map(TemporaryCopy.rejected), currentRow: pending.currentRow, rejection: rejection,
+                input: pending.input, pressedAt: pending.pressedAt, recordedAt: pending.recordedAt,
+                waiting: pending.waiting, surface: pending.surface, step: pending.step)
+            if silentCommands.remove(number) == nil { onAction(answer) }
         case let .captureStateChanged(value, row, isPaused):
             let previousPlace = place, wasPaused = paused, previousRow = currentRowID
             place = value; currentRowID = row; paused = isPaused
@@ -447,9 +557,13 @@ extension CaptureEngine: CaptureEngineCalling {}
 
         case let .fileReady(file, summaries):
             path = URL(fileURLWithPath: file); collections = summaries
+            #if DEBUG
+            if !runFile { defaults.set(file, forKey: Self.rememberedPathKey) }
+            #else
             defaults.set(file, forKey: Self.rememberedPathKey)
+            #endif
             collection = nil; rows = []; rowByID = [:]; currentRowID = nil
-            reviewRows = []; recents = []; selection = nil; discardNotice = nil; cancelConfirmation()
+            reviewRows = []; recents = []; selection = nil; discardNotice = nil; lastScroll = nil; cancelConfirmation()
             resumeAvailable = false; captured = 0; resetSamples()
             createdFolder = nil; creating = false; preflight = nil; waitingForAnswer = false
             if state != .quitting {

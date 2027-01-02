@@ -14,6 +14,7 @@ struct CaptureSwatchTable: View {
     var followsCurrent = false
     var savedRevision = 0
     var scrollRevision = 0
+    var userScrolled: () -> Void = {}
     @State private var browsing = false
     @State private var requested: Int64?
     @Environment(\.colorScheme) private var scheme
@@ -42,7 +43,7 @@ struct CaptureSwatchTable: View {
         .background(OpaqueTableHeader(color: NSColor(DesignTokens.color("content", scheme))))
         // Rows scrolled past the header show in the few points above it.
         .overlay(alignment: .top) { DesignTokens.color("content", scheme).frame(height: 4).allowsHitTesting(false) }
-        .background(TableViewport(row: rows.firstIndex { $0.id == requested }, revision: (followsCurrent ? savedRevision : 0) &+ scrollRevision) { browsing = true })
+        .background(TableViewport(row: rows.firstIndex { $0.id == requested }, revision: (followsCurrent ? savedRevision : 0) &+ scrollRevision) { browsing = true; userScrolled() })
         .onAppear { requested = scrollTo ?? (followsCurrent ? currentRowID : nil) }
         .onChange(of: scrollTo) { if let scrollTo { browsing = true; requested = scrollTo } }
         .onChange(of: scrollRevision) { browsing = true; requested = scrollTo }

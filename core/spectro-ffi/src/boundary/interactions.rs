@@ -16,6 +16,7 @@ pub struct Interaction {
     pub item_id: Option<i64>,
     pub target_item_id: Option<i64>,
     pub needed: Option<Vec<String>>,
+    /// Snapshot at the input, not at its eventual acknowledgement.
     pub waiting: bool,
 }
 impl From<Interaction> for e::Interaction {

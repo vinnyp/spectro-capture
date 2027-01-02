@@ -33,7 +33,7 @@ struct TakeoverLayout: View {
                             .scrollBounceBehavior(.basedOnSize)
                     }
                     if model.paused {
-                        Button(TemporaryCopy.showCollection) { visiting = true }
+                        Button(TemporaryCopy.showCollection) { visiting = true; model.move("open_collection", surface: "collection") }
                             .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("takeover.show-collection")
                             .padding(.bottom, 16)
                     }
@@ -49,7 +49,7 @@ struct TakeoverLayout: View {
                             HStack {
                                 Text(model.collection?.name ?? "SpectroCapture").designText("title")
                                 Spacer()
-                                Button(TemporaryCopy.backToScanning) { visiting = false }
+                                Button(TemporaryCopy.backToScanning) { visiting = false; model.move("leave_collection", surface: "capture") }
                                     .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("takeover.back")
                             }.padding(24)
                             if model.demoInUse { SimulatedIndicator().accessibilityIdentifier("simulated").padding(.horizontal, 24).padding(.bottom, 24) }
@@ -73,7 +73,7 @@ struct TakeoverLayout: View {
                         CaptureSwatchTable(rows: model.rows, currentRowID: model.currentRowID, display: display,
                             selection: Binding(get: { model.selection }, set: { model.selectRow($0) }),
                             scrollTo: model.selection, followsCurrent: model.state.isCapturing,
-                            savedRevision: model.savedRevision, scrollRevision: model.scrollRevision)
+                            savedRevision: model.savedRevision, scrollRevision: model.scrollRevision, userScrolled: model.scrolled)
                             .modifier(TableFocusRing())
                     }
                 }

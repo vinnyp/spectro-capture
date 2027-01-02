@@ -70,7 +70,7 @@ struct CaptureConfirmation: View {
                         if index == 0 { model.confirm() }
                         else if title == Copy.reviewSetAside { model.reviewNow() }
                         else if message.id == "Capture.E27" { model.tryLeftSwatchAgain() }
-                        else { model.cancelConfirmation() }
+                        else { model.keepScanning() }
                     }.buttonStyle(DesignButtonStyle(index == 0 ? .primary : .standard))
                         .accessibilityIdentifier("confirmation.\(index)")
                 }

@@ -42,6 +42,10 @@ class ReleaseAppTests(unittest.TestCase):
         with patch.object(checker, "output", side_effect=output):
             return checker.check(self.app)
 
+    def test_guided_run_marker_fails(self):
+        self.symbols = "spectro_seam_recorder_marker"
+        self.assertTrue(any("spectro_seam_recorder_marker" in e for e in self.check()))
+
     def test_clean_app_passes(self):
         self.assertEqual(self.check(), [])
 

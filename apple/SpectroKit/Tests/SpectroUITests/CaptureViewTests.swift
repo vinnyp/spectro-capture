@@ -73,7 +73,9 @@ import SystemSeamsTesting
 @MainActor final class ViewWindow {
     let window: NSWindow
     let host: NSHostingView<AnyView>
+    private let keyWindow: Bool
     init<V: View>(_ view: V, width: CGFloat = 1100, height: CGFloat = 760, keyWindow: Bool = false) {
+        self.keyWindow = keyWindow
         _ = NSApplication.shared
         // SwiftUI builds its in-process AX tree only after an accessibility client opts in.
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
@@ -101,6 +103,8 @@ import SystemSeamsTesting
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: repeatEvent, keyCode: code))
+        // Another test may have taken the key window since; nothing suspends between these two lines.
+        if keyWindow { window.makeKeyAndOrderFront(nil) }
         NSApplication.shared.sendEvent(event); await settleAsync()
     }
     func press(_ id: String) throws {

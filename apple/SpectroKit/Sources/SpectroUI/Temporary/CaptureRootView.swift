@@ -9,6 +9,12 @@ public struct CaptureRootView: View {
     private let displayOverride: (() -> DisplayGamut?)?
     @Environment(\.colorScheme) private var scheme
     private let version: SeamVersion
+    #if DEBUG
+    private var guidedRun: GuidedRun?
+    public func guidedRun(_ run: GuidedRun) -> Self {
+        var view = self; view.guidedRun = run; return view
+    }
+    #endif
     @State private var window: NSWindow?
     @State private var display: DisplayGamutObserver?
 
@@ -32,7 +38,33 @@ public struct CaptureRootView: View {
         }
     }
 
+    private var minimumHeight: CGFloat {
+        #if DEBUG
+        if let guidedRun, guidedRun.active || guidedRun.message != nil { return 744 }
+        #endif
+        return 680
+    }
+
     public var body: some View {
+        VStack(spacing: 0) {
+            #if DEBUG
+            if let guidedRun, guidedRun.active || guidedRun.message != nil { GuidedRunStrip(run: guidedRun) }
+            #endif
+            surface.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(8)
+        .background(DesignTokens.color("drawer", scheme))
+        .foregroundStyle(DesignTokens.color("ink", scheme))
+        .designText("body")
+        .frame(minWidth: 1000, minHeight: minimumHeight)
+        .background(WindowReader { value in
+            window = value
+            display = DisplayGamutObserver(window: value)
+        })
+        .transaction { $0.animation = nil; $0.disablesAnimations = true }
+    }
+
+    private var surface: some View {
         Group {
             if fileChoice {
                 fileSurface.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,16 +76,6 @@ public struct CaptureRootView: View {
                 }
             }
         }
-        .padding(8)
-        .background(DesignTokens.color("drawer", scheme))
-        .foregroundStyle(DesignTokens.color("ink", scheme))
-        .designText("body")
-        .frame(minWidth: 1000, minHeight: 680)
-        .background(WindowReader { value in
-            window = value
-            display = DisplayGamutObserver(window: value)
-        })
-        .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 
     @ViewBuilder private var fileSurface: some View {
