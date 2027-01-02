@@ -995,7 +995,7 @@ fn non_spectral_fixed_reference_is_saved_without_inventing_spectra() {
     assert_eq!(reading.samples.len(), 3);
     assert!(reading.spread.as_ref().unwrap().value > 0.);
     assert_eq!(reading.measured_at, "1970-01-01T00:00:02.000Z");
-    let id = w.save_set(&reading, 3000).unwrap();
+    let id = w.save_set(&reading, 3000).unwrap().reading_id;
     assert_eq!(w.reader().unwrap().reading(id).unwrap(), reading);
 }
 #[test]
@@ -1689,7 +1689,7 @@ fn review_waits_and_retake_preserves_places_mean_and_latest_time() {
         reading.values[0].spectrum.as_ref().unwrap().values,
         mean.values
     );
-    let id = writer.save_set(&reading, 5000).unwrap();
+    let id = writer.save_set(&reading, 5000).unwrap().reading_id;
     assert_eq!(writer.reader().unwrap().reading(id).unwrap(), reading);
 }
 

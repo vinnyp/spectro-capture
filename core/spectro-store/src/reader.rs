@@ -48,6 +48,10 @@ impl Reader {
             identity,
         })
     }
+    pub(crate) fn progress_stamp(&self, session: i64) -> Result<Vec<rusqlite::types::Value>> {
+        self.identity.check()?;
+        crate::writer::progress_stamp(&self.connection, session)
+    }
     pub(crate) fn exists(&self, table: &str, id: i64) -> Result<bool> {
         self.identity.check()?;
         let sql = match table {
@@ -62,6 +66,37 @@ impl Reader {
             .query_row(sql, [id], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+    pub fn set_aside_list(&self, collection: i64) -> Result<Vec<SetAsideRow>> {
+        self.identity.check()?;
+        let mut stmt = self.connection.prepare("SELECT i.id,i.code,i.name,i.settled,
+            (SELECT cause FROM attempt WHERE item_id=i.id AND outcome='set_aside' ORDER BY id DESC LIMIT 1),
+            (SELECT count(*) FROM attempt WHERE item_id=i.id),
+            (SELECT count(*) FROM sample s WHERE s.attempt_id IN (SELECT id FROM attempt WHERE item_id=i.id) OR s.reading_id IN (SELECT id FROM reading WHERE item_id=i.id))
+            FROM item i WHERE i.collection_id=?1 AND i.state='set_aside' ORDER BY i.position,i.id")?;
+        let rows = stmt
+            .query_map([collection], |r| {
+                let text: String = r.get(4)?;
+                let latest_cause = text.parse().map_err(|e: UnknownSetAsideCause| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(SetAsideRow {
+                    item_id: r.get(0)?,
+                    code: r.get(1)?,
+                    name: r.get(2)?,
+                    settled: r.get(3)?,
+                    latest_cause,
+                    attempts: r.get(5)?,
+                    samples_kept: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.identity.check()?;
+        Ok(rows)
     }
     pub fn collections(&self) -> Result<Vec<CollectionSummary>> {
         self.identity.check()?;

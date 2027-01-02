@@ -206,12 +206,11 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
                     Ok(Answer::Started(c, session))
                 }
                 Job::Save { reading, elapsed } => {
-                    w.save_set(&reading, elapsed)?;
+                    let saved = w.save_set(&reading, elapsed)?;
                     let progress = (|| {
                         let reader = w.reader()?;
-                        let collection = reader.session(reading.session_id.unwrap())?.collection_id;
-                        let remembered = reader.collection(collection)?.remembered_item_id;
-                        let complete = if remembered.is_none() {
+                        let remembered = saved.progress.remembered_item_id;
+                        let complete = if saved.progress.status == c::SessionStatus::Complete {
                             Some(reader.capture_summary(reading.session_id.unwrap())?)
                         } else {
                             None

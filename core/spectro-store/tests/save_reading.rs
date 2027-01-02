@@ -7,7 +7,7 @@ use common::*;
 fn ae4_complete_set_roundtrip_then_last_row_completes_atomically() {
     let (_dir, mut w, c, items, s) = setup();
     let a = reading(items[0], s);
-    let id = w.save_set(&a, 1500).unwrap();
+    let id = w.save_set(&a, 1500).unwrap().reading_id;
     let reader = w.reader().unwrap();
     assert_eq!(reader.reading(id).unwrap(), a);
     let record = reader.reading_record(id).unwrap();
@@ -108,7 +108,7 @@ fn spectra_roundtrip_bit_for_bit_for_hard_and_seeded_finite_values() {
     for sample in &mut a.samples {
         sample.values[0].spectrum = Some(spectrum.clone());
     }
-    let id = w.save_set(&a, 1).unwrap();
+    let id = w.save_set(&a, 1).unwrap().reading_id;
     let got = w.reader().unwrap().reading(id).unwrap();
     for got_values in std::iter::once(&got.values).chain(got.samples.iter().map(|s| &s.values)) {
         assert_eq!(

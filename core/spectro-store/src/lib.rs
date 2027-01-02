@@ -56,6 +56,8 @@ pub enum Error {
     DuplicateCode,
     EmptyKey,
     CurrentReadingExists,
+    WrongItemState,
+    SessionNotActive,
     RawPayloadUnsupported,
     ActiveSessionElsewhere,
     InvalidSet(&'static str),
