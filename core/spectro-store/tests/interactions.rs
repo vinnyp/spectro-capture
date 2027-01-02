@@ -304,10 +304,14 @@ fn confirmed_interaction_commit_is_success_and_is_not_retried() {
 fn recording_refuses_a_locked_writer_immediately_and_restores_its_timeout() {
     let (dir, mut writer, _, _, _) = setup();
     let c = connection(&dir);
+    // A save after this must still wait for a briefly locked file.
+    let settings = writer.settings().unwrap().integers;
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = std::time::Instant::now();
     assert!(writer.record_interactions(&[entry()]).is_err());
     assert!(before.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(writer.settings().unwrap().integers, settings);
     c.execute_batch("ROLLBACK").unwrap();
     writer.record_interactions(&[entry()]).unwrap();
+    assert_eq!(writer.settings().unwrap().integers, settings);
 }
