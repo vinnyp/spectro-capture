@@ -8,7 +8,7 @@ use crate::{
 };
 use spectro_catalog as catalog;
 use spectro_device::*;
-pub use spectro_store::CollectionSummary;
+pub use spectro_store::{CollectionSummary, Interaction};
 use std::cell::Cell;
 use std::sync::{
     Arc,
@@ -91,8 +91,23 @@ pub enum HaltCause {
     DeviceNotResponding,
     Device(DeviceError),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractionReason {
+    NoFile,
+    ScanInFlight,
+    SetWaiting,
+    Saving,
+    Starting,
+    Quitting,
+    NeedsReopen,
+    Store,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    InteractionsAnswered {
+        number: u64,
+        refusal: Option<InteractionReason>,
+    },
     CommandAnswered {
         number: u64,
         rejection: Option<Rejection>,
@@ -278,6 +293,7 @@ enum Message {
     #[cfg(feature = "test-controls")]
     StoreHook(Box<dyn FnOnce(&mut spectro_store::Writer) + Send>),
     Capture(u64, CaptureCommand),
+    RecordInteractions(u64, Vec<Interaction>),
     Shutdown,
     Device(DeviceEvent),
     Takeover(ConnectionId),
@@ -415,6 +431,13 @@ impl Engine {
         hook: Box<dyn FnOnce(&mut spectro_store::Writer) + Send>,
     ) -> Result<(), EngineError> {
         self.send(Message::StoreHook(hook))
+    }
+    pub fn record_interactions(
+        &self,
+        number: u64,
+        entries: Vec<Interaction>,
+    ) -> Result<(), EngineError> {
+        self.send(Message::RecordInteractions(number, entries))
     }
     pub fn command(&self, number: u64, command: CaptureCommand) -> Result<(), EngineError> {
         self.send(Message::Capture(number, command))
@@ -1132,6 +1155,9 @@ impl Loop {
                 Message::StoreHook(hook) => {
                     self.submit(Job::Hook(hook), Pending::Hook);
                 }
+                Message::RecordInteractions(number, entries) => {
+                    self.record_interactions(number, entries)
+                }
                 Message::Capture(number, command) => self.capture_command(number, command),
                 Message::Device(e) => self.event(e),
                 Message::Liveness(c, o) => {
@@ -1283,3 +1309,6 @@ mod capture_binding_tests {
         assert_eq!(coordinator.capture.as_ref().unwrap().accepted(), 0);
     }
 }
+
+#[cfg(test)]
+mod interactions_tests;

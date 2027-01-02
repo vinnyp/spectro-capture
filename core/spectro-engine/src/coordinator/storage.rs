@@ -159,6 +159,7 @@ pub struct LoadedRow {
 pub(super) enum Pending {
     Create(String),
     Open(String),
+    Interactions(u64),
     List,
     Load,
     Collection,
@@ -262,13 +263,15 @@ impl Loop {
         let Some(pending) = self.jobs.remove(&ticket) else {
             return;
         };
-        if matches!(
-            &answer,
-            Err(s::Error::Commit {
-                outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
-                ..
-            } | s::Error::FileMovedDuringCommit)
-        ) {
+        if !matches!(pending, Pending::Interactions(_))
+            && matches!(
+                &answer,
+                Err(s::Error::Commit {
+                    outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
+                    ..
+                } | s::Error::FileMovedDuringCommit)
+            )
+        {
             self.uncertain = true;
         }
 
@@ -299,6 +302,10 @@ impl Loop {
                     _ => unreachable!(),
                 }
             }
+            Pending::Interactions(number) => self.emit(EngineEvent::InteractionsAnswered {
+                number,
+                refusal: answer.err().map(|_| InteractionReason::Store),
+            }),
             Pending::List => match answer {
                 Ok(Answer::Collections(collections)) => {
                     if let Some(path) = &self.file {
@@ -641,6 +648,40 @@ impl Loop {
         }
         if self.quitting {
             self.quit_progress();
+        }
+    }
+    pub(super) fn record_interactions(&mut self, number: u64, entries: Vec<Interaction>) {
+        if !self.answered.insert(number) {
+            return;
+        }
+        let refusal = if self.quitting {
+            Some(InteractionReason::Quitting)
+        } else if self.uncertain {
+            Some(InteractionReason::NeedsReopen)
+        } else if self.file.is_none() {
+            Some(InteractionReason::NoFile)
+        } else if self.starting.is_some() {
+            Some(InteractionReason::Starting)
+        } else if self.saving.is_some() || self.jobs.values().any(|j| matches!(j, Pending::End)) {
+            Some(InteractionReason::Saving)
+        } else if self.scan.is_some() {
+            Some(InteractionReason::ScanInFlight)
+        } else if self
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.accepted() == c.needed())
+        {
+            Some(InteractionReason::SetWaiting)
+        } else {
+            None
+        };
+        if refusal.is_some() {
+            self.emit(EngineEvent::InteractionsAnswered { number, refusal });
+        } else {
+            self.submit(
+                Job::RecordInteractions(entries),
+                Pending::Interactions(number),
+            );
         }
     }
     pub(super) fn capture_rejection(&self) -> Option<Rejection> {

@@ -1,3 +1,5 @@
+#[path = "interactions.rs"]
+pub mod interactions;
 use crate::path_check::{FileIdentity, ownership, sidecar};
 use crate::{APPLICATION_ID, CommitOutcome, DEVELOPMENT_VERSION, Error, Reader, Result, SCHEMA};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};

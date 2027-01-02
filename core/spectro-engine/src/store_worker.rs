@@ -12,6 +12,7 @@ pub(crate) enum Job {
         path: PathBuf,
         lock: PathBuf,
     },
+    RecordInteractions(Vec<s::Interaction>),
     ListCollections,
     LoadCollection(i64),
     CreateCollection {
@@ -98,6 +99,7 @@ impl Worker {
                     #[cfg(feature = "test-controls")]
                     let mut failure = None;
                     while let Some((ticket, job)) = pending.take().or_else(|| rx.recv().ok()) {
+                        let interactions = matches!(job, Job::RecordInteractions(_));
                         let is_save = matches!(job, Job::Save { .. } | Job::QueueWrite { .. });
                         if matches!(job, Job::Open { .. } | Job::Create { .. }) {
                             idle_allowed = true;
@@ -112,7 +114,8 @@ impl Worker {
                         let blocked = quarantined
                             && matches!(
                                 job,
-                                Job::CreateCollection { .. }
+                                Job::RecordInteractions(_)
+                                    | Job::CreateCollection { .. }
                                     | Job::StartSession { .. }
                                     | Job::Save { .. }
                                     | Job::QueueWrite { .. }
@@ -136,13 +139,15 @@ impl Worker {
                         if is_save && result.is_err() {
                             idle_allowed = false;
                         }
-                        if matches!(
-                            &result,
-                            Err(s::Error::Commit {
-                                outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
-                                ..
-                            } | s::Error::FileMovedDuringCommit)
-                        ) {
+                        if !interactions
+                            && matches!(
+                                &result,
+                                Err(s::Error::Commit {
+                                    outcome: s::CommitOutcome::Unknown | s::CommitOutcome::Saved,
+                                    ..
+                                } | s::Error::FileMovedDuringCommit)
+                            )
+                        {
                             quarantined = true;
                             idle_allowed = false;
                         }
@@ -193,6 +198,10 @@ fn execute(owner: &mut FileOwner, job: Job) -> s::Result<Answer> {
         other => {
             let w = owner.writer().ok_or(s::Error::Missing)?;
             match other {
+                Job::RecordInteractions(entries) => {
+                    w.record_interactions(&entries)?;
+                    Ok(Answer::Done)
+                }
                 Job::ListCollections => Ok(Answer::Collections(w.reader()?.collections()?)),
                 Job::LoadCollection(id) => {
                     let r = w.reader()?;

@@ -615,7 +615,7 @@ extension CaptureEngine: CaptureEngineCalling {}
             let completion = quitCompletion; quitCompletion = nil; completion?(true)
             announce(TemporaryCopy.fatal, interrupting: true)
         case .shutdown, .connectSuperseded, .releaseFailed, .sessionStarted, .sessionEnded,
-             .measurement, .staleResult: break
+             .measurement, .staleResult, .interactionsAnswered: break
         }
     }
 }

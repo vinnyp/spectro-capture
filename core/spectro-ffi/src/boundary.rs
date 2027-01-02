@@ -1,6 +1,8 @@
 //! Explicit value translation keeps UniFFI out of the device seam and engine.
 mod capture;
+mod interactions;
 use capture::*;
+pub use interactions::*;
 use spectro_device as d;
 use spectro_engine::coordinator as e;
 use std::sync::Arc;
@@ -419,6 +421,10 @@ pub enum ConnectionFailure {
 }
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum EngineEvent {
+    InteractionsAnswered {
+        number: u64,
+        refusal: Option<InteractionReason>,
+    },
     CommandAnswered {
         number: u64,
         rejection: Option<Rejection>,
@@ -567,6 +573,12 @@ pub enum EngineEvent {
 impl From<e::EngineEvent> for EngineEvent {
     fn from(v: e::EngineEvent) -> Self {
         match v {
+            e::EngineEvent::InteractionsAnswered { number, refusal } => {
+                Self::InteractionsAnswered {
+                    number,
+                    refusal: refusal.map(Into::into),
+                }
+            }
             e::EngineEvent::FileReady { path, collections } => Self::FileReady {
                 path,
                 collections: collections.into_iter().map(Into::into).collect(),
@@ -890,6 +902,15 @@ impl CaptureEngine {
                 Arc::new(Listener(listener)),
             ),
         }
+    }
+    pub fn record_interactions(
+        &self,
+        number: u64,
+        entries: Vec<Interaction>,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .record_interactions(number, entries.into_iter().map(Into::into).collect())
+            .map_err(Into::into)
     }
     pub fn command(&self, number: u64, command: CaptureCommand) -> Result<(), EngineError> {
         self.engine

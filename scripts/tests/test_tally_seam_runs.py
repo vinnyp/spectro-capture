@@ -1,0 +1,169 @@
+"""Synthetic runs exercise the counting contract without the app or hardware."""
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tally-seam-runs"
+
+
+def event(kind, elapsed, step=None, **values):
+    return dict(kind=kind, elapsed_ms=elapsed, step=step, version="takeover", needed=None,
+                action=None, input=None, outcome=None, waiting=0, **values)
+
+
+def run(version="takeover", extra=None):
+    rows = [event("run_started", 0)]
+    for step in range(1, 19):
+        rows.append(event("step_started", step * 1000, step))
+        rows[-1]["needed"] = json.dumps(["scan", "save", "resume"])
+        if extra:
+            rows.extend(extra(step))
+        rows.append(event("step_ended", step * 1000 + 500, step))
+    rows.append(event("run_finished", 19000))
+    for row in rows:
+        row["version"] = version
+    return rows
+
+
+def press(step, action="scan", outcome="rejected", waiting=1, elapsed=None):
+    row = event("press", elapsed or step * 1000 + 100, step)
+    row.update(action=action, outcome=outcome, waiting=waiting, input="key")
+    return row
+
+
+def fixture(path, rows):
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE seam_interaction (id INTEGER PRIMARY KEY, session_id INTEGER, elapsed_ms INTEGER, recorded_at TEXT, version TEXT, step INTEGER, kind TEXT, action TEXT, input TEXT, surface TEXT, outcome TEXT, reason TEXT, item_id INTEGER, target_item_id INTEGER, needed TEXT, waiting INTEGER) STRICT")
+        for row in rows:
+            conn.execute(f"INSERT INTO seam_interaction ({','.join(row)}) VALUES ({','.join('?' for _ in row)})", list(row.values()))
+
+
+class TallyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+
+    def tally(self, *args, ok=True):
+        result = subprocess.run([str(SCRIPT), "--json", *map(str, args)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def test_slips_needed_resume_waiting_and_all_deliberate_inputs(self):
+        def extra(step):
+            if step == 9:
+                return [press(step), press(step, "resume", "ignored"), press(step, "flag"),
+                        press(step, waiting=0), press(step, outcome="accepted")]
+            if step in [8, 12, 18]:
+                move = event("move", step * 1000 + 100, step)
+                move["input"] = "pointer"
+                return [press(step, "pause", "accepted"), move,
+                        press(step, "scan", "ignored", 0), press(step, "flag")]
+            return []
+        path = self.directory / "known.spectro"
+        fixture(path, run(extra=extra))
+        data = self.tally(path)
+        row = data["runs"][0]
+        self.assertEqual(row["slips"], 2)
+        self.assertEqual(len(row["other_presses"]), 8)
+        for step in ["8", "12", "18"]:
+            self.assertEqual(row["lookups"][step], dict(steps=4, seconds=0.5))
+        self.assertTrue(row["complete"])
+        self.assertEqual(data["totals"]["takeover"]["steps"], 8)
+        self.assertEqual(data["participants"], 1)
+        self.assertEqual(data["planned_runs_per_version"], 3)
+
+    def test_identical_inputs_count_equally_and_tie_break_omits_step_eight(self):
+        a, b = self.directory / "a", self.directory / "b"
+        fixture(a, run(extra=lambda s: [press(s, outcome="accepted")] if s == 8 else []))
+        fixture(b, run("liveCollection"))
+        data = self.tally(a, b)
+        self.assertIsNone(data["tie_break"]["winner"])
+        self.assertEqual(data["tie_break"]["reason"], "equal slips and steps")
+
+    def test_fewer_slips_wins_before_lookup_steps_then_fewer_steps_wins(self):
+        for slips in [True, False]:
+            a, b = self.directory / f"a{slips}", self.directory / f"b{slips}"
+            fixture(a, run(extra=lambda s: [press(s)] if s == 9 and slips else []))
+            fixture(b, run("liveCollection", extra=lambda s: [press(s, outcome="accepted")] if s in [12, 18] else []))
+            result = self.tally(a, b)["tie_break"]
+            self.assertEqual(result["winner"], "liveCollection" if slips else "takeover")
+            self.assertEqual(result["reason"], "fewer slips" if slips else "fewer steps across 12 and 18")
+
+    def test_incomplete_abandoned_missing_step_and_no_record_are_named_and_excluded(self):
+        cases = [run()[:-1], [r for r in run() if r["step"] != 3],
+                 run()[:-1] + [event("run_abandoned", 19000)], []]
+        for index, rows in enumerate(cases):
+            path = self.directory / f"incomplete{index}"
+            fixture(path, rows)
+            data = self.tally(path, ok=False)
+            self.assertIn(str(path), data["runs"][0]["run"])
+            self.assertFalse(data["runs"][0]["complete"])
+            self.assertEqual(data["totals"]["takeover"]["runs"], 0)
+        path = self.directory / "no-table"
+        sqlite3.connect(path).close()
+        self.tally(path, ok=False)
+        missing = self.directory / "missing"
+        self.tally(missing, ok=False)
+        self.assertFalse(missing.exists())
+
+    def test_multiple_runs_and_different_lookup_times(self):
+        a, b = run(), run("liveCollection")
+        for row in b:
+            if row["kind"] == "step_ended" and row["step"] == 12:
+                row["elapsed_ms"] += 250
+        path = self.directory / "two-runs"
+        fixture(path, a + b)
+        rows = self.tally(path)["runs"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["lookups"]["12"]["seconds"], 0.75)
+
+    def test_read_only_preserves_main_file_and_reads_uncheckpointed_wal(self):
+        path = self.directory / "wal ?#%.spectro"
+        fixture(path, run())
+        with sqlite3.connect(path) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("UPDATE seam_interaction SET outcome='ignored', action='scan', waiting=1 WHERE kind='step_ended' AND step=9")
+            writer.execute("UPDATE seam_interaction SET kind='press' WHERE kind='step_ended' AND step=9")
+            writer.commit()
+            before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+            self.tally(path, ok=False)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+        # A checkpointed WAL-mode file has no sidecars; reading must not create them.
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.tally(path, ok=False)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+
+    def compare_fixture(self, path, state="captured", cause="flagged_damaged", count=1, offset=0):
+        with sqlite3.connect(path) as conn:
+            conn.executescript("CREATE TABLE item(id INTEGER PRIMARY KEY,code TEXT,state TEXT); CREATE TABLE attempt(item_id INTEGER,outcome TEXT,cause TEXT); CREATE TABLE reading(item_id INTEGER);")
+            conn.execute("INSERT INTO item VALUES(?, 'SC-001', ?)", (1 + offset, state))
+            conn.execute("INSERT INTO attempt VALUES(?, 'set_aside', ?)", (1 + offset, cause))
+            conn.executemany("INSERT INTO reading VALUES(?)", [(1 + offset,)] * count)
+
+    def test_compare_uses_codes_and_reports_each_difference(self):
+        a, b = self.directory / "compare-a", self.directory / "compare-b"
+        self.compare_fixture(a)
+        self.compare_fixture(b, offset=10)
+        self.assertTrue(self.tally("--compare", a, b)["comparison"]["match"])
+        with sqlite3.connect(b) as conn:
+            conn.execute("UPDATE item SET state='set_aside'")
+            conn.execute("UPDATE attempt SET cause='skipped_mid_set'")
+            conn.execute("INSERT INTO reading VALUES(11)")
+        data = self.tally("--compare", a, b, ok=False)
+        differences = data["comparison"]["differences"]
+        self.assertEqual({d["field"] for d in differences}, {"state", "causes", "readings"})
+        self.assertTrue(all(d["code"] == "SC-001" for d in differences))
+
+    def test_text_and_json_report_the_same_run_figures(self):
+        path = self.directory / "text"
+        fixture(path, run(extra=lambda s: [press(s)] if s == 9 else []))
+        result = subprocess.run([str(SCRIPT), str(path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("slips=1", result.stdout)
+        self.assertIn("complete=yes", result.stdout)
+        self.assertIn("8: 0 steps, 0.5 seconds", result.stdout)
