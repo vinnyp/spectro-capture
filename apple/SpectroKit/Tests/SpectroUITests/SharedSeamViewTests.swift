@@ -75,3 +75,30 @@ extension SharedSeamViewTests {
         #expect(host.find("set-aside.settled.2") != nil)
     }
 }
+
+extension SharedSeamViewTests {
+    /// Ending a review has to cost the same in both versions.
+    @Test(arguments: SeamVersion.allCases) func reviewHasOneWayOutInBothVersions(_ version: SeamVersion) async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        f.model.consume(.reviewListChanged(rows: [SetAsideRow(itemId: 2, code: "B-002", name: nil,
+            settled: false, latestCause: .skippedMidSet, attempts: 1, samplesKept: 1)]))
+        f.model.consume(.captureStateChanged(place: .review, currentRow: nil, paused: false))
+        let host = ViewWindow(CaptureRootView(model: f.model, version: version)); defer { host.close() }
+        await host.settleAsync()
+        #expect(host.labels.contains(TemporaryCopy.setAsideSwatches))
+        try host.press("set-aside.close-review")
+        #expect(f.engine.commands.last == .leaveReview)
+    }
+    @Test func recentsSayTheirMarks() async throws {
+        let f = ViewFixture(); defer { f.cleanup() }; f.ready(); f.capturing()
+        f.model.consume(.rowSaved(row: 2, color: ViewFixture.color, spread: nil, nextRow: 3))
+        for action in [nil, { (_: Int64) in }] as [((Int64) -> Void)?] {
+            let host = ViewWindow(RecentsStrip(rows: f.model.recents, display: nil, action: action)); defer { host.close() }
+            await host.settleAsync()
+            // macOS gives plain text its words as the value, and a button its words as the label.
+            let entry = try #require(host.find("recent.2"))
+            let words = (host.text(entry, "accessibilityLabel") ?? "") + (host.text(entry, "accessibilityValue") ?? "")
+            #expect(words.hasPrefix("B-002") && words.contains(SpecimenMark.simulated.voiceOverName), "\(words)")
+        }
+    }
+}

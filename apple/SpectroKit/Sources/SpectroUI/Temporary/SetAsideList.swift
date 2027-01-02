@@ -6,6 +6,7 @@ struct SetAsideList: View {
     var scan: ((Int64) -> Void)? = nil
     var leave: ((Int64) -> Void)? = nil
     var leaveAll: (() -> Void)? = nil
+    var close: (() -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
 
     private func details(_ row: SetAsideRow) -> String {
@@ -14,6 +15,14 @@ struct SetAsideList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Text(TemporaryCopy.setAsideSwatches).designText("title").accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    if let close {
+                        Button(TemporaryCopy.leaveReview, action: close)
+                            .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("set-aside.close-review")
+                    }
+                }
                 ForEach(rows, id: \.itemId) { row in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(row.code).designText("heading")

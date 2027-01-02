@@ -39,6 +39,9 @@ struct CaptureSwatchTable: View {
         .background(DesignTokens.color("content", scheme))
         .accessibilityLabel(TemporaryCopy.swatchTable)
         .accessibilityIdentifier("swatch-table")
+        .background(OpaqueTableHeader(color: NSColor(DesignTokens.color("content", scheme))))
+        // Rows scrolled past the header show in the few points above it.
+        .overlay(alignment: .top) { DesignTokens.color("content", scheme).frame(height: 4).allowsHitTesting(false) }
         .background(TableViewport(row: rows.firstIndex { $0.id == requested }, revision: (followsCurrent ? savedRevision : 0) &+ scrollRevision) { browsing = true })
         .onAppear { requested = scrollTo ?? (followsCurrent ? currentRowID : nil) }
         .onChange(of: scrollTo) { if let scrollTo { browsing = true; requested = scrollTo } }
@@ -158,6 +161,37 @@ private struct TableViewport: NSViewRepresentable {
                     ancestor = view.superview
                 }
             }
+        }
+    }
+}
+
+// The native header floats over rows even when its scroll background is hidden.
+private struct OpaqueTableHeader: NSViewRepresentable {
+    let color: NSColor
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityElement(false)
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async {
+            guard let root = view.window?.contentView, let table = Self.table(in: root) else { return }
+            let header = table.headerView as? Header ?? Header(frame: table.headerView?.frame ?? .zero)
+            header.fill = color
+            if table.headerView !== header { table.headerView = header }
+            header.needsDisplay = true
+        }
+    }
+    private static func table(in view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView, table.tableColumns.count == 7 { return table }
+        return view.subviews.lazy.compactMap { table(in: $0) }.first
+    }
+    final class Header: NSTableHeaderView {
+        var fill: NSColor = .clear
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            fill.setFill(); bounds.fill()
+            super.draw(dirtyRect)
         }
     }
 }

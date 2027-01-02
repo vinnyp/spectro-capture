@@ -20,7 +20,8 @@ struct TakeoverLayout: View {
                             SetAsideList(rows: model.reviewRows,
                                 scan: model.canDecide ? { model.chooseReview($0) } : nil,
                                 leave: model.canDecide ? { model.offerLeaveSetAside($0) } : nil,
-                                leaveAll: model.canDecide ? { model.offerLeaveAllSetAside() } : nil)
+                                leaveAll: model.canDecide ? { model.offerLeaveAllSetAside() } : nil,
+                                close: model.canDecide ? { model.leaveReview() } : nil)
                             CaptureControls(model: model, showsPrimary: false).padding(24)
                             if model.demoInUse { SimulatedIndicator().accessibilityIdentifier("simulated").padding(.horizontal, 24).padding(.bottom, 16) }
                         }
@@ -33,7 +34,7 @@ struct TakeoverLayout: View {
                             .scrollBounceBehavior(.basedOnSize)
                     }
                     if model.paused {
-                        Button("Show the collection") { visiting = true }
+                        Button(TemporaryCopy.showCollection) { visiting = true }
                             .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("takeover.show-collection")
                             .padding(.bottom, 16)
                     }
@@ -49,7 +50,7 @@ struct TakeoverLayout: View {
                             HStack {
                                 Text(model.collection?.name ?? "SpectroCapture").designText("title")
                                 Spacer()
-                                Button("Back to scanning") { visiting = false }
+                                Button(TemporaryCopy.backToScanning) { visiting = false }
                                     .buttonStyle(DesignButtonStyle()).accessibilityIdentifier("takeover.back")
                             }.padding(24)
                             if model.demoInUse { SimulatedIndicator().accessibilityIdentifier("simulated").padding(.horizontal, 24).padding(.bottom, 24) }
