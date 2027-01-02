@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Count guided seam runs and compare their saved swatches, without writing sources."""
 import argparse
+from datetime import datetime
 from contextlib import contextmanager
 import hashlib
 import json
@@ -11,6 +12,11 @@ import tempfile
 
 VERSIONS = ("takeover", "liveCollection")
 LOOKUPS = (8, 12, 18)
+PLANNED_ORDER = ("takeover", "liveCollection", "liveCollection", "takeover", "takeover", "liveCollection")
+# Controls required by the guided instructions in addition to the recorded scan actions.
+STEP_CONTROLS = {1: {"start"}, 9: {"resume"}, 13: {"resume"},
+                 14: {"review_now"}, 15: {"choose_review"},
+                 16: {"leave_set_aside", "confirm"}, 17: {"leave_review"}, 18: {"done"}}
 
 
 @contextmanager
@@ -45,6 +51,7 @@ def count_run(name, rows):
     result = empty_run(name, "")
     problems = result["problems"] = []
     result["version"] = rows[0]["version"]
+    result["recorded_at"] = next((r["recorded_at"] for r in rows if r["kind"] == "run_started"), None)
     if result["version"] not in VERSIONS:
         problems.append("unknown version")
     if rows[0]["kind"] != "run_started":
@@ -93,7 +100,7 @@ def count_run(name, rows):
             slip = rejected and in_step and row["waiting"] == 1 and row["action"] in active["needed"]
             if slip:
                 result["slips"] += 1
-            elif kind == "press" and in_step and row["outcome"] == "accepted" and row["action"] not in active["needed"]:
+            elif kind == "press" and in_step and row["outcome"] == "accepted" and row["action"] not in set(active["needed"]) | STEP_CONTROLS.get(step, set()):
                 result["unneeded_presses"].append(dict(row))
             elif rejected:
                 result["other_presses"].append(dict(row))
@@ -194,7 +201,26 @@ def tally(files):
     elif a["steps"] != b["steps"]:
         decision = dict(winner=VERSIONS[a["steps"] > b["steps"]], reason="fewer steps across 12 and 18")
     decision["margin"] = {v: dict(slips=totals[v]["slips"], steps=totals[v]["steps"]) for v in VERSIONS}
-    return dict(participants=1, planned_runs_per_version=3, runs=runs, totals=totals, tie_break=decision)
+    return dict(run_order=run_order(runs), participants=1, planned_runs_per_version=3, runs=runs, totals=totals, tie_break=decision)
+
+
+def run_order(runs):
+    complete = [r for r in runs if r["complete"]]
+    try:
+        dated = [(datetime.fromisoformat(r["recorded_at"].replace("Z", "+00:00")), r) for r in complete]
+        if any(date.tzinfo is None for date, _ in dated) or len({date for date, _ in dated}) != len(dated):
+            raise ValueError("missing timezone or tied start times")
+        ordered = [r for _, r in sorted(dated, key=lambda pair: pair[0])]
+        observed = [r["version"] for r in ordered]
+        matches = observed == list(PLANNED_ORDER)
+        warning = None if matches else "run order differs from planned A B, B A, A B"
+    except (ValueError, TypeError, AttributeError):
+        ordered = []
+        observed = []
+        matches = False
+        warning = "run order cannot be verified: missing, invalid or tied run_started recorded_at"
+    return dict(matches=matches, expected=list(PLANNED_ORDER), observed=observed,
+                runs=[r["run"] for r in ordered], warning=warning)
 
 
 def lookup_text(lookups):
@@ -202,7 +228,7 @@ def lookup_text(lookups):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Close the app before reading its files.")
     parser.add_argument("files", metavar="FILE", nargs="*")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--compare", nargs=2, metavar=("A", "B"))
@@ -218,6 +244,8 @@ def main():
         print(json.dumps(result, sort_keys=True))
     else:
         print("participants=1; planned runs per version=3; abandoned and unfinished runs are not counted")
+        if result["run_order"]["warning"]:
+            print("WARNING: " + result["run_order"]["warning"])
         for run in result["runs"]:
             print(f"{run['run']} {run['version']}: slips={run['slips']}; {lookup_text(run['lookups'])}; unneeded_presses={len(run['unneeded_presses'])}; other rejected/ignored presses={len(run['other_presses'])}; complete={'yes' if run['complete'] else 'no'}" + ("; " + "; ".join(run["problems"]) if run["problems"] else ""))
             for press in run["unneeded_presses"]:

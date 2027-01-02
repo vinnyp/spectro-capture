@@ -219,3 +219,28 @@ class TallyTests(unittest.TestCase):
         self.assertIn("slips=1", result.stdout)
         self.assertIn("complete=yes", result.stdout)
         self.assertIn("8: 0 steps, 0.5 seconds", result.stdout)
+
+    def test_order_uses_start_dates_and_preserves_winner(self):
+        paths = self.six_runs(run(extra=lambda s: [press(s)] if s == 9 else []), run("liveCollection"))
+        planned = [paths[i] for i in (0, 3, 4, 1, 2, 5)]
+        for index, path in enumerate(planned):
+            with sqlite3.connect(path) as conn:
+                conn.execute("UPDATE seam_interaction SET recorded_at=? WHERE kind='run_started'", (f"2027-01-01T00:00:0{index}Z",))
+        data = self.tally(*reversed(paths))
+        self.assertTrue(data["run_order"]["matches"])
+        with sqlite3.connect(planned[0]) as conn:
+            conn.execute("UPDATE seam_interaction SET recorded_at='2027-01-01T00:00:09Z' WHERE kind='run_started'")
+        data = self.tally(*paths)
+        self.assertFalse(data["run_order"]["matches"])
+        self.assertIn("order", data["run_order"]["warning"])
+        self.assertEqual(data["tie_break"]["winner"], "liveCollection")
+        text = subprocess.run([str(SCRIPT), *map(str, paths)], capture_output=True, text=True).stdout
+        self.assertIn("WARNING", text)
+
+    def test_expected_script_controls_are_not_unneeded(self):
+        expected = {1: "start", 9: "resume", 13: "resume", 14: "review_now", 15: "choose_review", 16: "leave_set_aside", 17: "leave_review"}
+        path = self.directory / "controls"
+        fixture(path, run(extra=lambda s: [press(s, expected[s], "accepted")] if s in expected else []))
+        self.assertEqual(self.tally(path, ok=False)["runs"][0]["unneeded_presses"], [])
+        help_text = subprocess.run([str(SCRIPT), "--help"], capture_output=True, text=True).stdout
+        self.assertIn("close the app", help_text.lower())

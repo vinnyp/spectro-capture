@@ -19,13 +19,35 @@ class TableSummaryTests(unittest.TestCase):
 
     def test_partial_failure_keeps_figures_and_reports_overall_failure(self):
         text = self.summarize(dict(measurementError="timeout", figures={"selectOne": dict(
-            latency=dict(percentile95MS=110, maximumMS=140), limit="p95 <= 100 ms", met=False)}))
-        self.assertIn("| selectOne | 110 | 140 | p95 <= 100 ms | missed |", text)
-        self.assertIn("Overall: incomplete (timeout)", text)
+            status="complete", requiredRepeats=20, latency=dict(count=20, percentile95MS=110, maximumMS=140), limit="p95 <= 100 ms", met=False)}))
+        self.assertIn("| selectOne | 20/20 | 110 | 140 | p95 <= 100 ms | missed |", text)
+        self.assertIn("Overall: missed; incomplete (timeout)", text)
 
     def test_empty_and_complete_results(self):
         self.assertIn("No figures measured", self.summarize(dict(measurementError="no window")))
-        text = self.summarize(dict(mainThreadLimitMet=True, longestMainThreadBlockMS=12, figures={
-            "sort": dict(latency=dict(percentile95MS=20, maximumMS=30), limit="p95 <= 100 ms", met=True)}))
+        names = ("searchKeystroke", "filterChange", "sort", "selectOne", "selectRange", "selectAll", "toggleOne", "savedColor", "showCollection", "pagingEveryRow")
+        figures = {name: dict(status="complete", requiredRepeats=3 if name == "pagingEveryRow" else 20,
+            latency=dict(count=3 if name == "pagingEveryRow" else 20, percentile95MS=20, maximumMS=30), met=True) for name in names}
+        text = self.summarize(dict(mainThreadLimitMet=True, longestMainThreadBlockMS=12, figures=figures))
         self.assertIn("Overall: met", text)
-        self.assertIn("| Main thread | — | 12 | maximum < 1000 ms | met |", text)
+        self.assertIn("| Main thread | — | — | 12 | maximum < 1000 ms | met |", text)
+
+    def test_timeout_never_passes_partial_samples(self):
+        for block, verdict in [(90, "no verdict (timed out)"), (101, "missed")]:
+            text = self.summarize(dict(figures={"sort": dict(status="timedOut", requiredRepeats=20,
+                latency=dict(count=3, percentile95MS=20, maximumMS=30), samplesMS=[20]*3,
+                waitLongestMainThreadBlockMS=block, limitMS=100, limit="p95 <= 100 ms", met=True)}))
+            row = next(line for line in text.splitlines() if line.startswith("| sort |"))
+            self.assertIn("3/20", row)
+            self.assertIn(verdict, row)
+            self.assertNotIn("| met |", row)
+            self.assertIn("timed out", text.split("Overall:")[1])
+
+    def test_every_input_and_paging_share_are_visible(self):
+        text = self.summarize(dict(figures={"pagingEveryRow": dict(status="complete", requiredRepeats=3,
+            latency=dict(count=3, percentile95MS=20, maximumMS=30), missedFrameShare=0.02,
+            limit="missed-frame share <= 0.01", met=False)}))
+        for name in ("searchKeystroke", "filterChange", "sort", "selectOne", "selectRange", "selectAll", "toggleOne", "savedColor", "showCollection", "pagingEveryRow"):
+            self.assertIn(f"| {name} |", text)
+        self.assertIn("not measured", text)
+        self.assertIn("0.02", next(line for line in text.splitlines() if line.startswith("| pagingEveryRow |")))

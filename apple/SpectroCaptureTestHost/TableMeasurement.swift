@@ -22,14 +22,19 @@ private func measurementRows(seed: UInt64) -> [MeasurementRow] {
     }
 }
 
-private struct MeasurementSummary: Codable {
+private struct MeasurementSummary: Encodable {
+    private enum CodingKeys: String, CodingKey { case medianMS, percentile95MS, maximumMS, count }
     let medianMS: Double
     let percentile95MS: Double
     let maximumMS: Double
     let count: Int
     let met: Bool
     init(_ values: [Double], limit: Double) {
-        precondition(!values.isEmpty && values.allSatisfy { $0.isFinite && $0 >= 0 })
+        precondition(values.allSatisfy { $0.isFinite && $0 >= 0 })
+        guard !values.isEmpty else {
+            count = 0; medianMS = 0; percentile95MS = 0; maximumMS = 0; met = false
+            return
+        }
         let sorted = values.sorted()
         count = sorted.count
         medianMS = count.isMultiple(of: 2) ? (sorted[count / 2 - 1] + sorted[count / 2]) / 2 : sorted[count / 2]
@@ -62,11 +67,86 @@ private func slowedRunVerified(delays: Int, repeats: Int, samples: [Double]) -> 
     repeats > 0 && delays >= repeats && (samples.min() ?? 0) >= 125
 }
 
+private enum MeasurementStatus: String, Codable { case complete, timedOut, notMeasured }
+
+private func measurementVerdict(status: MeasurementStatus, count: Int, required: Int,
+                                met: Bool, waitBlockMS: Double, limit: Double) -> Bool? {
+    if status == .timedOut { return waitBlockMS > limit ? false : nil }
+    guard status == .complete, count >= required else { return nil }
+    return met
+}
+
+private func measurementCanContinue(timedOut: Bool, resetMatched: Bool) -> Bool { !timedOut || resetMatched }
+
+private func measurementToggle(_ index: Int) -> IndexSet { IndexSet(integersIn: 0..<(index.isMultiple(of: 2) ? 3 : 4)) }
+
+private let measurementInputs = ["searchKeystroke", "filterChange", "sort", "selectOne", "selectRange",
+                                 "selectAll", "toggleOne", "savedColor", "showCollection", "pagingEveryRow"]
+
+private struct MeasurementFigure: Encodable {
+    var status = MeasurementStatus.notMeasured
+    var requiredRepeats = 20
+    var latency = MeasurementSummary([], limit: 100)
+    var samplesMS: [Double] = []
+    var inputWorkMedianMS = 0.0
+    var inputWork = ""
+    var warmUpMS = 0.0
+    var frameDetection = ""
+    var missedFrameShare = 0.0
+    var longestMainThreadBlockMS = 0.0
+    var waitLongestMainThreadBlockMS = 0.0
+    var updatedReceipts = 0
+    var drawnReceipts = 0
+    var firstVisibleRow = -1
+    var limitMS = 100.0
+    var limit = "p95 <= 100 ms"
+    var met: Bool?
+    mutating func decide(_ passed: Bool) {
+        met = measurementVerdict(status: status, count: latency.count, required: requiredRepeats,
+                                 met: passed, waitBlockMS: waitLongestMainThreadBlockMS, limit: limitMS)
+    }
+    static func empty(_ name: String) -> Self {
+        var figure = Self()
+        if name == "showCollection" { figure.limitMS = 1000; figure.limit = "maximum <= 1000 ms" }
+        if name == "pagingEveryRow" { figure.requiredRepeats = 3; figure.limitMS = 1000; figure.limit = "missed-frame share <= 0.01" }
+        return figure
+    }
+}
+
+private final class MeasurementCheckpoint: @unchecked Sendable {
+    private let lock = NSLock()
+    private let path: URL
+    private var expired = false
+    init(_ path: URL) { self.path = path }
+    func write(_ output: [String: Any]) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard !expired else { return }
+        try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
+    }
+    func expire() {
+        lock.lock(); defer { lock.unlock() }
+        var output = (try? Data(contentsOf: path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        expired = true
+        if let input = output["input"] as? String, var figures = output["figures"] as? [String: [String: Any]],
+           var figure = figures[input], figure["status"] as? String != "complete" {
+            figure["status"] = "timedOut"; figure.removeValue(forKey: "met")
+            figures[input] = figure; output["figures"] = figures
+        }
+        output["measurementError"] = "Harness exceeded 30 minutes"
+        let prior = output["overall"] as? String ?? ""
+        output["overall"] = (prior.contains("missed") ? "missed; " : "") + "timed out; incomplete (30-minute limit)"
+        if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: path, options: .atomic)
+        }
+    }
+}
+
 #if TABLE_MEASUREMENT_CHECKS
 @main
 private enum MeasurementChecks {
+    private static var failures = 0
     private static func check(_ condition: Bool, _ message: String) {
-        guard condition else { fputs("Check failed: \(message)\n", stderr); exit(1) }
+        if !condition { fputs("Check failed: \(message)\n", stderr); failures += 1 }
     }
     static func main() {
         let rows = measurementRows(seed: 8421)
@@ -85,6 +165,28 @@ private enum MeasurementChecks {
         check(slowedRunVerified(delays: 20, repeats: 20, samples: [125, 150]), "short slowed run checks every repeat")
         check(!slowedRunVerified(delays: 19, repeats: 20, samples: [125, 150]), "missing injected repeat rejected")
         check(!slowedRunVerified(delays: 20, repeats: 20, samples: [124, 150]), "fast slowed sample rejected")
+        check(measurementVerdict(status: .timedOut, count: 3, required: 20, met: true, waitBlockMS: 90, limit: 100) == nil, "partial timeout has no passing verdict")
+        check(measurementVerdict(status: .timedOut, count: 3, required: 20, met: true, waitBlockMS: 101, limit: 100) == false, "timeout blocked by table misses")
+        check(measurementVerdict(status: .complete, count: 19, required: 20, met: true, waitBlockMS: 0, limit: 100) == nil, "short complete input has no verdict")
+        check(measurementVerdict(status: .complete, count: 20, required: 20, met: true, waitBlockMS: 0, limit: 100) == true, "complete input can pass")
+        check(measurementCanContinue(timedOut: true, resetMatched: true), "timeout continues after matching reset")
+        check(!measurementCanContinue(timedOut: true, resetMatched: false), "failed reset stops remaining inputs")
+        check(measurementCanContinue(timedOut: false, resetMatched: false), "complete input needs no recovery")
+        check(measurementToggle(-1) == IndexSet(integersIn: 0..<4), "toggle warmup adds to fixed selection")
+        check(measurementToggle(0) == IndexSet(integersIn: 0..<3), "toggle removes one row")
+        check(measurementToggle(1) == IndexSet(integersIn: 0..<4), "toggle adds one row")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("table-checks-" + UUID().uuidString)
+        try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("measurement.json")
+        let checkpoint = MeasurementCheckpoint(path)
+        try! checkpoint.write(["overall": "missed", "figures": ["sort": ["status": "timedOut", "samplesMS": [1, 2, 3]]]])
+        checkpoint.expire()
+        let saved = try! JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
+        check((saved["overall"] as? String)?.contains("missed") == true, "30-minute limit keeps prior miss in overall result")
+        let savedFigures = saved["figures"] as? [String: [String: Any]]
+        check(savedFigures?["sort"]?["samplesMS"] as? [Int] == [1, 2, 3], "30-minute limit preserves partial samples")
+        if failures > 0 { exit(1) }
         print("Table measurement checks passed")
     }
 }
@@ -104,6 +206,8 @@ private final class MeasurementState: ObservableObject {
     @Published var generation = 0
     var paintedGeneration = -1
     var paintedAt = 0.0
+    var updatedRows: Set<Int> = []
+    var drawnRows: [Int: Double] = [:]
     var slowed = false
     var delayedGeneration = -1
     var delayedAt = 0.0
@@ -132,7 +236,7 @@ private struct MeasurementTable: View {
             }.width(128)
             TableColumn("Code") { row in
                 Text(row.code).designText("body").fontWeight(.semibold)
-                    .background(PaintReceipt(state: state, generation: state.generation))
+                    .background(PaintReceipt(state: state, generation: state.generation, row: row.id))
             }.width(100)
             TableColumn("Name") { row in Text("Invented swatch \(row.id)") }.width(130)
             TableColumn("State") { _ in RowStateLabel(.captured) }.width(100)
@@ -154,22 +258,26 @@ private struct MeasurementTable: View {
 private struct PaintReceipt: NSViewRepresentable {
     let state: MeasurementState
     let generation: Int
+    let row: Int
     func makeNSView(context: Context) -> Receipt { Receipt() }
     func updateNSView(_ view: Receipt, context: Context) {
-        view.state = state; view.generation = generation; view.needsDisplay = true
+        view.state = state; view.generation = generation; view.row = row; view.needsDisplay = true
+        if generation == state.generation { state.updatedRows.insert(row) }
     }
     final class Receipt: NSView {
         weak var state: MeasurementState?
         var generation = -1
+        var row = -1
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
-            guard let state, generation == state.generation, state.paintedGeneration != generation else { return }
-            let generation = generation
+            guard let state, generation == state.generation, state.drawnRows[row] == nil else { return }
+            let generation = generation, row = row
             DispatchQueue.main.async { [weak self, weak state] in
-                guard let self, let state, generation == state.generation, state.paintedGeneration != generation else { return }
+                guard let self, let state, generation == state.generation, self.generation == generation, self.row == row, state.drawnRows[row] == nil else { return }
                 self.window?.flush()
                 state.paintedGeneration = generation
                 state.paintedAt = CACurrentMediaTime()
+                state.drawnRows[row] = state.paintedAt
             }
         }
     }
@@ -178,19 +286,6 @@ private struct PaintReceipt: NSViewRepresentable {
 private final class MeasurementPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
-}
-
-private struct MeasurementFigure: Codable {
-    let latency: MeasurementSummary
-    let samplesMS: [Double]
-    let inputWorkMedianMS: Double
-    let inputWork: String
-    let warmUpMS: Double
-    let frameDetection: String
-    let missedFrameShare: Double
-    let longestMainThreadBlockMS: Double
-    let limit: String
-    let met: Bool
 }
 
 @MainActor
@@ -220,20 +315,27 @@ private final class MeasurementRun: NSObject {
     var needsPaint = true
     var harnessWork: [Double] = []
     var valid: (() -> Bool)?
-    var figures: [String: MeasurementFigure] = [:]
+    var figures: [String: MeasurementFigure]
+    let expectedInputs: [String]
+    var expectedFirstRow: Int?
+    var resetFailed = false
+    let checkpoint: MeasurementCheckpoint
     let started = CACurrentMediaTime()
 
     init(folder: URL, slowed: Bool) {
         self.folder = folder; self.slowed = slowed
+        checkpoint = MeasurementCheckpoint(folder.appendingPathComponent("table-measurement.json"))
+        expectedInputs = slowed ? ["searchKeystroke", "selectOne"] : measurementInputs
+        figures = Dictionary(uniqueKeysWithValues: expectedInputs.map { ($0, MeasurementFigure.empty($0)) })
         state.slowed = slowed
         super.init()
     }
 
     func start() {
-        let folder = folder
+        persist()
+        let checkpoint = checkpoint
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1800) {
-            let error = ["measurementError": "Harness exceeded 30 minutes"]
-            if let data = try? JSONEncoder().encode(error) { try? data.write(to: folder.appendingPathComponent("table-measurement.json")) }
+            checkpoint.expire()
             exit(1)
         }
         window.title = "SwiftUI Table measurement — invented data"
@@ -277,18 +379,19 @@ private final class MeasurementRun: NSObject {
         previousFrame = link.timestamp
         guard let continuation else { return }
         if measuring, busySince > 0 { blocks.record(now - busySince) }
-        let drawn = needsPaint ? state.paintedAt : max(inputCompletedAt, slowed ? state.delayedAt : 0)
-        let painted = (!needsPaint || state.paintedGeneration == state.generation) &&
-            (!slowed || state.delayedGeneration == state.generation)
+        let rowDrawn = expectedFirstRow.flatMap { state.drawnRows[$0] }
+        let drawn = needsPaint ? (rowDrawn ?? state.paintedAt) : inputCompletedAt
+        let painted = !needsPaint || (state.paintedGeneration == state.generation &&
+            (expectedFirstRow == nil || rowDrawn != nil))
         switch measurementFrame(timestamp: link.timestamp, callback: now, drawn: drawn, deadline: deadline,
-                                valid: valid?() == true, painted: painted) {
+                                valid: valid?() == true && (expectedFirstRow == nil || firstVisibleRow() == expectedFirstRow), painted: painted) {
         case .ready:
             self.continuation = nil
             let elapsed = (link.timestamp - pendingSince) * 1000
             DispatchQueue.main.async { continuation.resume(returning: elapsed) }
         case .timedOut:
             self.continuation = nil
-            continuation.resume(throwing: MeasurementError.failed("No matching displayed table frame within 60 seconds"))
+            continuation.resume(throwing: MeasurementError.timedOut)
         case .waiting: break
         }
     }
@@ -304,18 +407,21 @@ private final class MeasurementRun: NSObject {
         }
         return table
     }
-    private func present(paint: Bool = true, valid: @escaping () -> Bool,
+    private func present(paint: Bool = true, firstRow: Int? = nil, valid: @escaping () -> Bool,
                          action: () throws -> Void) async throws -> Double {
         try await withCheckedThrowingContinuation { continuation in
             precondition(self.continuation == nil)
             self.continuation = continuation
             pendingSince = CACurrentMediaTime(); deadline = pendingSince + 60
             blocks.resetWait()
-            needsPaint = paint; self.valid = valid
+            needsPaint = paint; self.valid = valid; expectedFirstRow = firstRow
+            if paint || slowed {
+                state.updatedRows = []; state.drawnRows = [:]
+                state.generation += 1
+            }
             do {
                 try action()
                 harnessWork.append((CACurrentMediaTime() - pendingSince) * 1000)
-                if paint || slowed { state.generation += 1 }
                 window.contentView?.needsLayout = true
                 inputCompletedAt = CACurrentMediaTime()
             } catch {
@@ -327,30 +433,64 @@ private final class MeasurementRun: NSObject {
     private func record(_ name: String, limit: Double = 100, label: String = "p95 <= 100 ms",
                         operation: (Int) async throws -> Double) async throws {
         inputName = name; repeatIndex = -1
-        let warmUp = try await operation(-1)
-        blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+        persist()
+        blocks.resetFigure(); harnessWork = []
         var values: [Double] = []
-        // Twenty repeats settle a miss this large; a hundred would take most of an hour.
-        let began = CACurrentMediaTime()
-        for index in 0..<100 where index < 20 || CACurrentMediaTime() - began < 60 {
-            repeatIndex = index
-            values.append(try await operation(index))
-            storeFigure(name, values: values, warmUp: warmUp, limit: limit, label: label)
+        var warmUp = 0.0
+        do {
+            warmUp = try await operation(-1)
+            blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+            let began = CACurrentMediaTime()
+            for index in 0..<100 where index < 20 || CACurrentMediaTime() - began < 60 {
+                repeatIndex = index
+                values.append(try await operation(index))
+                storeFigure(name, values: values, warmUp: warmUp, limit: limit, label: label, status: .notMeasured)
+            }
+            storeFigure(name, values: values, warmUp: warmUp, limit: limit, label: label, status: .complete)
+        } catch MeasurementError.timedOut {
+            storeFigure(name, values: values, warmUp: warmUp, limit: limit, label: label, status: .timedOut)
         }
-        let summary = MeasurementSummary(values, limit: limit)
-        fputs("\(name): p95 \(summary.percentile95MS) ms, max \(summary.maximumMS) ms\n", stderr)
     }
-    private func storeFigure(_ name: String, values: [Double], warmUp: Double, limit: Double, label: String) {
+    private func storeFigure(_ name: String, values: [Double], warmUp: Double, limit: Double, label: String,
+                             status: MeasurementStatus, passed: Bool? = nil) {
         let summary = MeasurementSummary(values, limit: limit)
         let native = name.hasPrefix("select") || name == "toggleOne"
-        figures[name] = MeasurementFigure(latency: summary, samplesMS: values,
-            inputWorkMedianMS: MeasurementSummary(harnessWork, limit: limit).medianMS,
-            inputWork: native ? "native table selection call" : "in-memory input mutation",
-            warmUpMS: warmUp, frameDetection: native ? "table state and next display-link timestamp" :
-                "cell draw, window flush, subsequent display-link timestamp",
-            missedFrameShare: Double(missedFrames) / Double(max(1, frameSlots)),
-            longestMainThreadBlockMS: blocks.figure * 1000, limit: label,
-            met: name == "showCollection" ? summary.maximumMS <= limit : summary.met)
+        var figure = MeasurementFigure.empty(name)
+        figure.status = status; figure.latency = summary; figure.samplesMS = values
+        figure.inputWorkMedianMS = MeasurementSummary(harnessWork, limit: limit).medianMS
+        figure.inputWork = native ? "native table selection call" : "in-memory input mutation"
+        figure.warmUpMS = warmUp
+        figure.frameDetection = native ? "table state and next display-link timestamp" : "cell draw, window flush, subsequent display-link timestamp"
+        figure.missedFrameShare = Double(missedFrames) / Double(max(1, frameSlots))
+        figure.longestMainThreadBlockMS = blocks.figure * 1000
+        figure.waitLongestMainThreadBlockMS = blocks.wait * 1000
+        figure.updatedReceipts = state.updatedRows.count; figure.drawnReceipts = state.drawnRows.count
+        figure.firstVisibleRow = firstVisibleRow() ?? -1
+        figure.limitMS = limit; figure.limit = label
+        figure.decide(passed ?? (name == "showCollection" ? summary.maximumMS <= limit : summary.met))
+        figures[name] = figure
+        persist()
+    }
+    private func firstVisibleRow() -> Int? {
+        guard let table = table(in: window.contentView) else { return nil }
+        let index = table.rows(in: table.visibleRect).location
+        return state.rows.indices.contains(index) ? state.rows[index].id : nil
+    }
+    private func recover(_ rows: [MeasurementRow]) async throws -> Bool {
+        let timedOut = figures[inputName]?.status == .timedOut
+        guard timedOut else { return measurementCanContinue(timedOut: false, resetMatched: false) }
+        do {
+            _ = try await present(firstRow: rows.first?.id, valid: {
+                self.table(in: self.window.contentView)?.numberOfRows == rows.count && self.firstVisibleRow() == rows.first?.id
+            }) {
+                self.state.rows = rows; self.state.selection = []
+                self.table(in: self.window.contentView)?.scrollRowToVisible(0)
+            }
+            return measurementCanContinue(timedOut: true, resetMatched: true)
+        } catch MeasurementError.timedOut {
+            resetFailed = true; persist()
+            return measurementCanContinue(timedOut: true, resetMatched: false)
+        }
     }
     private func measure() async throws {
         let rows = measurementRows(seed: seed)
@@ -359,14 +499,15 @@ private final class MeasurementRun: NSObject {
             throw MeasurementError.failed("Fixture self-check failed")
         }
         measuring = true; busySince = CACurrentMediaTime()
-        firstFillMS = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == rows.count }) { state.rows = rows }
+        firstFillMS = try await present(firstRow: rows.first?.id, valid: { self.table(in: self.window.contentView)?.numberOfRows == rows.count }) { state.rows = rows }
         try await record("searchKeystroke") { index in
             let text = index.isMultiple(of: 2) ? "SC-00" : "SC-0"
             let expected = index.isMultiple(of: 2) ? 1000 : 10_000
-            return try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == expected }) {
+            return try await self.present(firstRow: 0, valid: { self.table(in: self.window.contentView)?.numberOfRows == expected }) {
                 self.state.rows = rows.filter { $0.code.localizedStandardContains(text) }
             }
         }
+        guard try await recover(rows) else { return }
         if slowed {
             // Advance a generation for native selection too, so the injection reaches this input.
             try await recordSelection("selectOne")
@@ -374,31 +515,44 @@ private final class MeasurementRun: NSObject {
         }
         try await record("filterChange") { index in
             let remainder = abs(index) % 2
-            return try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 5000 }) {
+            return try await self.present(firstRow: remainder, valid: { self.table(in: self.window.contentView)?.numberOfRows == 5000 }) {
                 self.state.rows = rows.filter { $0.id % 2 == remainder }
             }
         }
+        guard try await recover(rows) else { return }
         try await record("sort") { index in
-            try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) {
+            try await self.present(firstRow: index.isMultiple(of: 2) ? 0 : 9999, valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) {
                 self.state.rows = rows.sorted { index.isMultiple(of: 2) ? $0.code < $1.code : $0.code > $1.code }
             }
         }
-        _ = try await present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { state.rows = rows }
-        for kind in ["selectOne", "selectRange", "selectAll", "toggleOne"] { try await recordSelection(kind) }
+        guard try await recover(rows) else { return }
+        _ = try await present(firstRow: 0, valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { state.rows = rows }
+        for kind in ["selectOne", "selectRange", "selectAll", "toggleOne"] {
+            try await recordSelection(kind)
+            guard try await recover(rows) else { return }
+        }
         try await record("savedColor") { index in
             try await self.present(valid: { self.state.paintedGeneration == self.state.generation }) {
                 self.state.rows[0].lightness = index.isMultiple(of: 2) ? 25 : 75
             }
         }
+        guard try await recover(rows) else { return }
         try await record("showCollection", limit: 1000, label: "maximum <= 1000 ms") { _ in
             _ = try await self.present(paint: false, valid: { self.table(in: self.window.contentView)?.numberOfRows == 0 }) { self.state.rows = [] }
-            return try await self.present(valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { self.state.rows = rows }
+            return try await self.present(firstRow: 0, valid: { self.table(in: self.window.contentView)?.numberOfRows == 10_000 }) { self.state.rows = rows }
         }
+        guard try await recover(rows) else { return }
         try await recordPaging()
     }
     private func recordSelection(_ kind: String) async throws {
         try await record(kind) { index in
             let table = try self.table()
+            if kind == "toggleOne", index == -1 {
+                _ = try await self.present(paint: false, valid: { table.selectedRowIndexes == IndexSet(integersIn: 0..<3) }) {
+                    table.selectRowIndexes(IndexSet(integersIn: 0..<3), byExtendingSelection: false)
+                    table.needsDisplay = true
+                }
+            }
             let indexes: IndexSet
             switch kind {
             case "selectOne": indexes = IndexSet(integer: abs(index) % 20)
@@ -408,14 +562,7 @@ private final class MeasurementRun: NSObject {
                     table.deselectAll(nil); table.needsDisplay = true
                 }
                 indexes = IndexSet(integersIn: 0..<10_000)
-            default:
-                _ = try await self.present(paint: false, valid: { table.selectedRowIndexes.isEmpty }) {
-                    table.deselectAll(nil); table.needsDisplay = true
-                }
-                var toggled = table.selectedRowIndexes
-                let row = abs(index) % 20
-                if toggled.contains(row) { toggled.remove(row) } else { toggled.insert(row) }
-                indexes = toggled
+            default: indexes = measurementToggle(index)
             }
             return try await self.present(paint: false, valid: { table.selectedRowIndexes == indexes }) {
                 table.selectRowIndexes(indexes, byExtendingSelection: false)
@@ -447,32 +594,36 @@ private final class MeasurementRun: NSObject {
             return (CACurrentMediaTime() - start) * 1000
         }
         inputName = "pagingEveryRow"; repeatIndex = -1
-        let warmUp = try await traverse()
-        blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+        persist()
+        var warmUp = 0.0
         var values: [Double] = []
-        // Each pass shows every row, so three give about a thousand pages to count frames over.
-        for index in 0..<3 {
-            repeatIndex = index
-            values.append(try await traverse())
-            storePaging(values, warmUp: warmUp)
-            fputs("Paging traversal \(index + 1)/3\n", stderr)
+        blocks.resetFigure(); harnessWork = []
+        do {
+            warmUp = try await traverse()
+            blocks.resetFigure(); missedFrames = 0; frameSlots = 0; previousFrame = 0; harnessWork = []
+            // Each pass shows every row, so three give about a thousand pages to count frames over.
+            for index in 0..<3 {
+                repeatIndex = index
+                values.append(try await traverse())
+                storePaging(values, warmUp: warmUp, status: .notMeasured)
+                fputs("Paging traversal \(index + 1)/3\n", stderr)
+            }
+            storePaging(values, warmUp: warmUp, status: .complete)
+        } catch MeasurementError.timedOut {
+            storePaging(values, warmUp: warmUp, status: .timedOut)
         }
     }
-    private func storePaging(_ values: [Double], warmUp: Double) {
-        let share = Double(missedFrames) / Double(max(1, frameSlots))
-        figures["pagingEveryRow"] = MeasurementFigure(latency: MeasurementSummary(values, limit: .greatestFiniteMagnitude),
-            samplesMS: values, inputWorkMedianMS: MeasurementSummary(harnessWork, limit: .greatestFiniteMagnitude).medianMS,
-            inputWork: "native table scrolling call", warmUpMS: warmUp,
-            frameDetection: "table visible rows and next display-link timestamp",
-            missedFrameShare: share, longestMainThreadBlockMS: blocks.figure * 1000,
-            limit: "missed-frame share <= 0.01", met: share <= 0.01)
+    private func storePaging(_ values: [Double], warmUp: Double, status: MeasurementStatus) {
+        storeFigure("pagingEveryRow", values: values, warmUp: warmUp, limit: 1000,
+                    label: "missed-frame share <= 0.01", status: status,
+                    passed: Double(missedFrames) / Double(max(1, frameSlots)) <= 0.01)
     }
     private func finish() throws {
         link?.invalidate()
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         if measuring, busySince > 0 { blocks.record(CACurrentMediaTime() - busySince) }
         let longest = blocks.longest * 1000
-        if slowed && (!slowedRunVerified(delays: state.delayCount, repeats: figures.values.reduce(0) { $0 + $1.latency.count }, samples: figures.values.flatMap(\.samplesMS)) || !figures.values.contains(where: { !$0.met })) {
+        if slowed && (!slowedRunVerified(delays: state.delayCount, repeats: figures.values.reduce(0) { $0 + $1.latency.count }, samples: figures.values.flatMap(\.samplesMS)) || !figures.values.contains(where: { $0.met == false })) {
             throw MeasurementError.failed("Deliberately slowed table did not inject its delay and report a miss")
         }
         func systemString(_ name: String) -> String {
@@ -484,7 +635,7 @@ private final class MeasurementRun: NSObject {
         }
         let machineName = systemString("hw.model")
         let output: [String: Any] = [
-            "schemaVersion": 2, "seed": seed, "rows": 10_000, "extraColumns": 20, "charactersPerColumn": 200,
+            "schemaVersion": 3, "expectedInputs": expectedInputs, "seed": seed, "rows": 10_000, "extraColumns": 20, "charactersPerColumn": 200,
             "slowed": slowed, "slowInjectionCount": state.delayCount,
             "minimumInjectedDelayMS": slowed ? state.minimumDelay * 1000 : 0, "machine": machineName, "processor": systemString("machdep.cpu.brand_string"),
             "logicalProcessors": ProcessInfo.processInfo.processorCount,
@@ -499,13 +650,33 @@ private final class MeasurementRun: NSObject {
             "compositorErrorBound": "unbounded: compositor presentation is not observed",
             "figures": try JSONSerialization.jsonObject(with: JSONEncoder().encode(figures))
         ]
-        try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
-            .write(to: folder.appendingPathComponent("table-measurement.json"), options: .atomic)
-        exit(0)
+        var result = output
+        result["overall"] = overall
+        result["resetFailed"] = resetFailed
+        try checkpoint.write(result)
+        exit(incomplete ? 1 : 0)
+    }
+    private var incomplete: Bool { resetFailed || figures.values.contains { $0.status != .complete } }
+    private var overall: String {
+        let missed = blocks.longest >= 1 || figures.values.contains { $0.met == false }
+        let timeout = figures.values.contains { $0.status == .timedOut }
+        let parts = [missed ? "missed" : nil, timeout ? "timed out" : nil,
+                     incomplete ? "incomplete / not measured" : nil].compactMap { $0 }
+        return parts.isEmpty ? "met" : parts.joined(separator: "; ")
+    }
+    private func persist() {
+        let output: [String: Any] = ["schemaVersion": 3, "expectedInputs": expectedInputs, "overall": overall, "resetFailed": resetFailed,
+            "input": inputName, "repeatIndex": repeatIndex, "firstFillMS": firstFillMS ?? NSNull(),
+            "longestMainThreadBlockMS": blocks.longest * 1000, "mainThreadLimitMet": blocks.longest < 1,
+            "figures": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(figures))) ?? [:]]
+        try? checkpoint.write(output)
     }
     private func fail(_ message: String) -> Never {
         if measuring, busySince > 0 { blocks.record(CACurrentMediaTime() - busySince) }
-        let output: [String: Any] = ["measurementError": message,
+        let output: [String: Any] = ["schemaVersion": 3, "expectedInputs": expectedInputs,
+            "overall": overall + "; incomplete (" + message + ")", "measurementError": message,
+            "updatedReceipts": state.updatedRows.count, "drawnReceipts": state.drawnRows.count,
+            "firstVisibleRow": firstVisibleRow() ?? -1,
             "input": inputName, "repeatIndex": repeatIndex,
             "tableRowCount": table(in: window.contentView)?.numberOfRows ?? -1,
             "generation": state.generation, "paintedGeneration": state.paintedGeneration,
@@ -513,15 +684,13 @@ private final class MeasurementRun: NSObject {
             "longestMainThreadBlockMS": blocks.longest * 1000, "mainThreadLimitMet": blocks.longest < 1,
             "firstFillMS": firstFillMS ?? NSNull(),
             "figures": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(figures))) ?? [:]]
-        if let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: folder.appendingPathComponent("table-measurement.json"), options: .atomic)
-        }
+        try? checkpoint.write(output)
         fputs("Table measurement failed: \(message)\n", stderr)
         exit(1)
     }
 }
 
-private enum MeasurementError: Error { case failed(String) }
+private enum MeasurementError: Error { case failed(String), timedOut }
 
 @MainActor
 enum TableMeasurement {
